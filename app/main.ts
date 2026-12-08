@@ -1,7 +1,10 @@
 /**
- * amp on one phone: two decks and a mixer, like a two-deck setup. The A | B
- * switch picks which deck the controls drive; the other deck stays visible as
- * the lower waveform lane. In a B2B (later steps) each phone takes one deck.
+ * amp: two decks and a mixer, like a two-deck setup.
+ * - Alone (/): one phone plays both decks; the A | B switch picks which deck the
+ *   controls drive.
+ * - In a room (/r/<id>): two DJs back to back, one deck each, one shared mixer,
+ *   and listeners who hear the room 1.5 s behind (app/room/session.ts). The DJ
+ *   link carries the room key in its fragment; the listen link doesn't.
  *
  * Touch rules (claude/amp.md): every control is a <button> or a canvas with
  * pointer handlers, actions fire on pointerdown, held controls capture the
@@ -12,17 +15,24 @@ import type { AnalysisResult } from "./analysis/types";
 import { DEMOS, renderDemo } from "./deck/demo";
 import { Deck, FRAMES_PER_SECOND, SECONDS_PER_TURN } from "./deck/engine";
 import { Mixer, type Ch, type ChannelState } from "./mix/mixer";
+import { downloadAnalysis, downloadAudio, listCrate, newTrackId, removeTrack, uploadTrack, TRACK_MAX, type CrateTrack } from "./room/crate";
+import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
+import { LISTEN_DELAY, RoomSession, type TrackRef } from "./room/session";
+import { serverNow } from "./sync/clock";
 import { chooseFromDropbox, dropboxAvailable, preloadDropbox } from "./sources/dropbox";
 import { chooseFromDrive, driveAvailable, preloadDrive } from "./sources/gdrive";
 import { PALETTES, clock, drawJog, drawKnob, drawMeter, drawOverview, drawZoom, overviewImage } from "./ui/draw";
 
 interface Track {
+  /** "demo-…" built in, "c:<id>" in the room's crate, or a random id for a local track when alone. */
   id: string;
   name: string;
   source: string;
   buffer: AudioBuffer | null;
   analysis: AnalysisResult | null;
   status: string;
+  /** In the crate: who added it (deck letter) and its size. */
+  crate?: CrateTrack;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -48,27 +58,95 @@ const TOP = 0.6;
 const other = (ch: Ch): Ch => (ch === "a" ? "b" : "a");
 const deck = () => decks[cur];
 
-// ---------- start: one tap so the phone allows sound ----------
-app.innerHTML = `
-<main class="start">
-  <h1 class="word">amp</h1>
-  <svg class="fader" viewBox="0 0 320 28" aria-hidden="true"><rect x="0" y="12" width="152" height="4" rx="2" fill="#FF7A3D"/><rect x="168" y="12" width="152" height="4" rx="2" fill="#4D7CFF"/><rect x="146" y="0" width="28" height="28" rx="6" fill="#EDEDEA"/><rect x="158" y="6" width="4" height="16" rx="2" fill="#15151A"/></svg>
-  <p class="muted">two decks and a mixer on this phone. load a track on each, match them, mix.</p>
-  <button type="button" class="btn a" id="start">start</button>
-</main>`;
-$("#start").addEventListener("pointerdown", start, { once: true });
+// ---------- where we are: home, a room as DJ, or a room as listener ----------
+let session: RoomSession | null = null;
+let roomKeys: RoomKeys | null = null;
+const LOGO_FADER = `<svg class="fader" viewBox="0 0 320 28" aria-hidden="true"><rect x="0" y="12" width="152" height="4" rx="2" fill="#FF7A3D"/><rect x="168" y="12" width="152" height="4" rx="2" fill="#4D7CFF"/><rect x="146" y="0" width="28" height="28" rx="6" fill="#EDEDEA"/><rect x="158" y="6" width="4" height="16" rx="2" fill="#15151A"/></svg>`;
+const roomPath = /^\/r\/([A-Za-z0-9_-]{22})\/?$/.exec(location.pathname);
 
-async function start(): Promise<void> {
+if (roomPath && ROOM_ID.test(roomPath[1])) {
+  const id = roomPath[1];
+  const secret = new URLSearchParams(location.hash.slice(1)).get("k");
+  app.innerHTML = `
+<main class="start">
+  <h1 class="word">amp</h1>${LOGO_FADER}
+  <p class="muted">${secret ? "you've got a DJ link: you'll play a deck in this room, back to back with the other DJ." : "you're invited to listen. you'll hear the room 1.5 s behind the DJs, in step with every other listener."}</p>
+  <button type="button" class="btn ${secret ? "a" : "fg"}" id="go">${secret ? "step into the booth" : "listen"}</button>
+  <p class="mono tiny muted" id="startNote"></p>
+</main>`;
+  // Audio may only start inside a finished tap (click), so these act on click (touch rules, exception).
+  $("#go").addEventListener("click", async () => {
+    unlockAudio();
+    const keys = secret ? await fromSecret(id, secret) : { id, pub: "", verify: null as unknown as CryptoKey, sign: null, secret: null };
+    if (!keys) { $("#startNote").textContent = "this DJ link isn't right: ask for it again."; return; }
+    roomKeys = keys;
+    void start();
+  }, { once: true });
+} else {
+  if (location.pathname !== "/") history.replaceState(null, "", "/");
+  app.innerHTML = `
+<main class="start">
+  <h1 class="word">amp</h1>${LOGO_FADER}
+  <p class="muted">two decks and a mixer on your phone, like a pair of CDJs. play alone, or open a room and go back to back with another DJ while people listen.</p>
+  <button type="button" class="btn a" id="openRoom">open a room</button>
+  <button type="button" class="btn ghost" id="alone">practice alone</button>
+</main>`;
+  $("#alone").addEventListener("click", () => { unlockAudio(); void start(); }, { once: true });
+  $("#openRoom").addEventListener("click", async () => {
+    unlockAudio();
+    roomKeys = await newRoom();
+    history.replaceState(null, "", `/r/${roomKeys.id}#k=${roomKeys.secret}`);
+    await start(true);
+    await joinRoom(true);
+  }, { once: true });
+}
+
+/** Inside the tap itself: create and resume the audio context, and keep iOS from muting it. */
+function unlockAudio(): void {
+  if (ctx) return;
   ctx = new AudioContext({ latencyHint: "interactive" });
-  await ctx.resume();
+  void ctx.resume();
   keepAudioAwake();
+}
+
+async function start(deferRoom = false): Promise<void> {
+  unlockAudio();
   decks = { a: new Deck(ctx), b: new Deck(ctx) };
   mixer = new Mixer(ctx, { a: decks.a.out, b: decks.b.out });
   mixer.output.connect(ctx.destination); // the headphone mix (claude/amp.md, "Headphones")
   decks.a.onChange = decks.b.onChange = refresh;
   buildScreen();
-  (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, get cur() { return cur; } };
+  (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, loaded, serverNow, get cur() { return cur; }, get session() { return session; } };
   requestAnimationFrame(frame);
+  if (roomKeys && !deferRoom) await joinRoom(false);
+}
+
+/** Join the room in roomKeys: as a DJ with the key, as a listener without. */
+async function joinRoom(justOpened: boolean): Promise<void> {
+  if (!roomKeys) return;
+  const s = new RoomSession(roomKeys, {
+    decks,
+    mixer,
+    trackOn: (ch) => (loaded[ch] ? { id: loaded[ch]!.id, name: loaded[ch]!.name } : null),
+    loadRemote,
+    touchingMixer: () => mixerFingers > 0,
+    changed: () => { refresh(); roomChrome(); },
+    crateChanged: () => void refreshCrate(),
+  });
+  session = s;
+  $("main.deck").dataset.role = s.role;
+  roomChrome();
+  try {
+    await s.start();
+  } catch (e) {
+    console.error(e);
+    $("#roomChip").textContent = "can't reach the room";
+    return;
+  }
+  if (s.role === "dj") selectDeck(s.home);
+  applyLayout();
+  void refreshCrate();
+  if (justOpened) openSheet();
 }
 
 /** iOS mutes Web Audio on the silent switch unless a media element is playing. */
@@ -116,7 +194,7 @@ const PHONES_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" aria-hidden
 
 function head(ch: Ch): string {
   return `<div class="part head" data-ch="${ch}">
-    <div class="headtop"><span class="mono small deckname">DECK ${ch.toUpperCase()}</span><span class="lamp mono small" data-lamp>○ OFF AIR</span></div>
+    <div class="headtop"><span class="mono small deckname">DECK ${ch.toUpperCase()}<span class="who" data-who></span></span><span class="lamp mono small" data-lamp>○ OFF AIR</span></div>
     <div class="trackrow">
       <div class="trackinfo"><div class="title muted" data-title>no track loaded</div><div class="mono small muted" data-times>--:--  --:--</div></div>
       <div class="bpmbox"><div class="bpm" data-bpm>---.-</div><div class="mono small muted"><span class="fg" data-key>--</span>  <span data-pitch>0.0%</span>  ±8  <span class="later">MT</span></div></div>
@@ -164,9 +242,9 @@ const shown = (el: HTMLElement) => el.offsetWidth > 0;
 
 function buildScreen(): void {
   app.innerHTML = `
-<main class="deck" data-tab="DECK" data-cur="a">
+<main class="deck" data-tab="DECK" data-cur="a" data-role="solo">
   <div class="top">
-    <span class="logo">amp</span>
+    <div class="brand"><span class="logo">amp</span><button type="button" class="roomchip mono" id="roomChip" hidden></button></div>
     <div class="deckswitch" role="group" aria-label="which deck the controls drive">
       <button type="button" class="ds a on" data-deck="a">A</button><button type="button" class="ds b" data-deck="b">B</button>
     </div>
@@ -178,6 +256,10 @@ function buildScreen(): void {
     <span class="lamp mono small" id="lamp">○ OFF AIR</span>
   </div>
   ${head("a")}${head("b")}
+  <section class="listenview" id="listenView">
+    <div class="livebig mono"><span class="dot"></span><span id="listenStatus">connecting…</span></div>
+    <p class="muted" id="listenNote">you hear the room ${LISTEN_DELAY / 1000} s behind the DJs, in step with everyone else listening. turn your volume up.</p>
+  </section>
   <section class="waves">
     <canvas id="zoom" class="zoom" aria-label="both decks, zoomed to 8 beats"></canvas>
     <div class="phase"><span class="mono small muted">PHASE</span><canvas id="phase" class="phasebar"></canvas><span id="phaseText" class="mono small muted">—</span></div>
@@ -205,6 +287,22 @@ function buildScreen(): void {
     </div>
     <input type="file" id="file" accept="audio/*" hidden>
   </section>
+  <div class="sheet" id="sheet" hidden role="dialog" aria-label="room">
+    <div class="sheetcard">
+      <div class="row"><span class="logo">room</span><button type="button" class="mini" id="sheetClose" aria-label="close">✕</button></div>
+      <p class="muted small" id="sheetWho"></p>
+      <div class="linkrow" id="djLinkRow">
+        <div class="linktext"><span class="mono tiny muted">DJ LINK · for the other DJ only</span><span class="mono small" id="djLink"></span></div>
+        <button type="button" class="mini wide" data-copy="dj">COPY</button><button type="button" class="mini wide" data-share="dj">SHARE</button>
+      </div>
+      <div class="linkrow">
+        <div class="linktext"><span class="mono tiny muted">LISTEN LINK · for everyone else</span><span class="mono small" id="listenLink"></span></div>
+        <button type="button" class="mini wide" data-copy="listen">COPY</button><button type="button" class="mini wide" data-share="listen">SHARE</button>
+      </div>
+      <p class="mono tiny muted" id="copied"></p>
+      <button type="button" class="btn ghost" id="leave">leave the room</button>
+    </div>
+  </div>
 </main>`;
 
   $$("[data-tab]").forEach((b) => press(b, () => { tab = b.dataset.tab as typeof tab; showTab(); }));
@@ -213,14 +311,17 @@ function buildScreen(): void {
     const d = () => decks[ch];
     // Touching a deck makes it the one SYNC, the phase meter and LOAD refer to.
     $$(`.part[data-ch="${ch}"]`).forEach((p) => p.addEventListener("pointerdown", () => { if (cur !== ch) selectDeck(ch); }, true));
-    hold(inDeck(ch, "[data-cue]"), () => d().cueDown(), () => d().cueUp());
-    press(inDeck(ch, "[data-play]"), () => d().playPause());
-    press(inDeck(ch, "[data-sync]"), () => sync(ch));
-    press(inDeck(ch, "[data-vinyl]"), () => { jogMode[ch] = jogMode[ch] === "cdj" ? "vinyl" : "cdj"; refresh(); });
-    allInDeck(ch, "[data-hot]").forEach((b) => press(b, () => d().hotCue(Number(b.dataset.hot))));
-    allInDeck(ch, "[data-loop]").forEach((b) => press(b, () => d().toggleLoop(Number(b.dataset.loop))));
+    // In a room only the decks this phone plays answer (the partner's deck is theirs).
+    const own = (fn: () => void) => () => { if (mine(ch)) fn(); };
+    hold(inDeck(ch, "[data-cue]"), own(() => d().cueDown()), () => d().cueUp());
+    press(inDeck(ch, "[data-play]"), own(() => d().playPause()));
+    press(inDeck(ch, "[data-sync]"), own(() => sync(ch)));
+    press(inDeck(ch, "[data-vinyl]"), own(() => { jogMode[ch] = jogMode[ch] === "cdj" ? "vinyl" : "cdj"; refresh(); }));
+    allInDeck(ch, "[data-hot]").forEach((b) => press(b, own(() => d().hotCue(Number(b.dataset.hot)))));
+    allInDeck(ch, "[data-loop]").forEach((b) => press(b, own(() => d().toggleLoop(Number(b.dataset.loop)))));
     wireJog(inDeck<HTMLCanvasElement>(ch, "[data-jog]"), ch);
     drag(inDeck(ch, "[data-tempo]"), (_x, fy) => {
+      if (!mine(ch)) return;
       let pct = (fy * 2 - 1) * 8; // minus at the top, plus at the bottom, like a CDJ
       if (Math.abs(pct) < 0.15) pct = 0;
       d().setPitch(Math.round(pct * 10) / 10);
@@ -248,19 +349,37 @@ function buildScreen(): void {
   // Mixer: knobs turn with an up/down drag; faders and crossfader follow the finger.
   $$<HTMLCanvasElement>("[data-knob]").forEach((k) => {
     const ch = k.dataset.ch as Ch, key = k.dataset.knob as keyof ChannelState;
-    wireDial(k, () => mixer.state[ch][key], (v) => mixer.set(ch, key, v), true);
+    wireDial(k, () => mixer.state[ch][key], (v) => { if (!mixerOpen()) return; mixer.set(ch, key, v); session?.mixerTouched(); }, true);
   });
   wireDial($<HTMLCanvasElement>('[data-phones="mix"]'), () => mixer.phones.mix, (v) => mixer.setPhones("mix", v), true);
   wireDial($<HTMLCanvasElement>('[data-phones="level"]'), () => mixer.phones.level, (v) => mixer.setPhones("level", v), false);
   $$("[data-pfl]").forEach((b) => press(b, () => { mixer.toggleCue(b.dataset.pfl as Ch); refresh(); }));
   press($("[data-split]"), () => { mixer.toggleSplit(); refresh(); });
-  $$("[data-chfader]").forEach((f) => drag(f, (_x, fy) => { mixer.set(f.dataset.chfader as Ch, "fader", 1 - fy); refresh(); }));
+  $$("[data-chfader]").forEach((f) => drag(f, (_x, fy) => { if (!mixerOpen()) return; mixer.set(f.dataset.chfader as Ch, "fader", 1 - fy); session?.mixerTouched(); refresh(); }));
   drag($("#xfader"), (fx) => {
+    if (!mixerOpen()) return;
     let v = fx * 2 - 1;
     if (Math.abs(v) < 0.04) v = 0;
     mixer.setX(v);
+    session?.mixerTouched();
     refresh();
   });
+  // While a finger is on a shared mixer control, this phone's touch is the newest: updates from the partner wait.
+  const fingers = new Set<number>();
+  const mixView = $("#mixView");
+  mixView.addEventListener("pointerdown", (e) => {
+    if ((e.target as HTMLElement).closest("[data-knob],[data-chfader],#xfader")) { fingers.add(e.pointerId); mixerFingers = fingers.size; }
+  }, true);
+  const lift = (e: PointerEvent) => { fingers.delete(e.pointerId); mixerFingers = fingers.size; };
+  addEventListener("pointerup", lift, true);
+  addEventListener("pointercancel", lift, true);
+  // Room: the chip opens the sheet with the links; copy and share open system UI, so they act on click.
+  $("#roomChip").addEventListener("click", openSheet);
+  $("#sheetClose").addEventListener("click", () => { $("#sheet").hidden = true; });
+  $("#sheet").addEventListener("click", (e) => { if (e.target === $("#sheet")) $("#sheet").hidden = true; });
+  $$("[data-copy]").forEach((b) => b.addEventListener("click", () => void copyLink(b.dataset.copy as "dj" | "listen")));
+  $$("[data-share]").forEach((b) => b.addEventListener("click", () => void shareLink(b.dataset.share as "dj" | "listen")));
+  $("#leave").addEventListener("click", leaveRoom);
   addEventListener("resize", applyLayout);
   addEventListener("orientationchange", applyLayout);
   applyLayout();
@@ -289,7 +408,9 @@ function selectDeck(ch: Ch): void {
 function showTab(): void {
   $("main.deck").dataset.tab = tab;
   $$(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === tab));
-  $("#browseNote").textContent = layout === "phone"
+  $("#browseNote").textContent = session
+    ? `built-in demos and the room's crate. a track you add goes into the crate (20 MB at most) so your partner and every listener can play it. LOAD puts it on ${layout === "phone" ? "your deck" : "a deck you play"}, never on one that's playing.`
+    : layout === "phone"
     ? "tracks on this phone, analysed here (BPM, beat grid, key). LOAD puts one on the deck you have selected, never on one that's playing."
     : "tracks on this device, analysed here (BPM, beat grid, key). LOAD A or LOAD B puts one on that deck, never on one that's playing.";
   if (tab === "BROWSE") {
@@ -376,7 +497,7 @@ function wireJog(c: HTMLCanvasElement, ch: Ch): void {
     return Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2)));
   };
   c.addEventListener("pointerdown", (e) => {
-    if (!d().buf) return;
+    if (!d().buf || !mine(ch)) return;
     e.preventDefault();
     capture(c, e);
     const r = c.getBoundingClientRect();
@@ -432,7 +553,7 @@ function wireOverview(c: HTMLCanvasElement, ch: Ch): void {
     d().seek(((e.clientX - r.left) / r.width) * d().duration);
   };
   c.addEventListener("pointerdown", (e) => {
-    if (d().playing) return;
+    if (d().playing || !mine(ch)) return;
     e.preventDefault();
     capture(c, e);
     go(e);
@@ -479,20 +600,51 @@ function sync(ch: Ch = cur): void {
 }
 
 // ---------- library ----------
+// Alone: built-in demos and tracks from this device. In a room: built-in demos
+// and the room's crate. A track added in a room is uploaded to the crate so the
+// partner and every listener can play it; only crate tracks go on a deck there.
 async function addFile(f: File): Promise<void> {
-  await addData(f.name.replace(/\.[^.]+$/, ""), "from this phone", f.arrayBuffer());
+  await addData(f.name.replace(/\.[^.]+$/, ""), layout === "phone" ? "from this phone" : "from this device", f.arrayBuffer(), f.type);
 }
 
-async function addData(name: string, source: string, data: Promise<ArrayBuffer>): Promise<void> {
-  const t: Track = { id: crypto.randomUUID(), name, source, buffer: null, analysis: null, status: source === "from this phone" ? "reading…" : "downloading…" };
+async function addData(name: string, source: string, data: Promise<ArrayBuffer>, type = ""): Promise<void> {
+  const inRoom = session?.role === "dj";
+  const t: Track = { id: inRoom ? "c:" + newTrackId() : crypto.randomUUID(), name, source, buffer: null, analysis: null, status: source.startsWith("from this") ? "reading…" : "downloading…" };
   library.push(t);
   renderList();
   try {
     const bytes = await data;
+    if (inRoom && bytes.byteLength > TRACK_MAX) {
+      t.status = "too big for a room: 20 MB per track";
+      t.id = "x:" + t.id; // can't go on a deck here
+      renderList();
+      return;
+    }
+    // decodeAudioData takes the buffer away, so keep the bytes for the upload.
+    const keep = inRoom ? new Blob([bytes.slice(0)], { type: type || "application/octet-stream" }) : null;
     t.status = "reading…";
     renderList();
     t.buffer = await ctx.decodeAudioData(bytes);
-    void analyseTrack(t);
+    await analyseTrack(t);
+    if (inRoom && keep && t.analysis && roomKeys) {
+      const id = t.id.slice(2);
+      t.status = "uploading to the crate…";
+      renderList();
+      try {
+        await uploadTrack(roomKeys, id, keep, {
+          name: t.name, by: session!.home, dur: Math.round(t.buffer.duration),
+          bpm: t.analysis.grid ? Math.round(t.analysis.grid.bpm * 100) / 100 : 0, key: t.analysis.key.code,
+        }, t.analysis, (f) => { t.status = `uploading to the crate… ${Math.round(f * 100)}%`; renderList(); });
+        t.status = "";
+        t.source = "in the crate";
+        session!.bumpCrate();
+        void refreshCrate();
+      } catch (e) {
+        t.status = (e as Error).message;
+        t.id = "x:" + t.id;
+      }
+      renderList();
+    }
   } catch (e) {
     const m = (e as Error).message;
     t.status = m.startsWith("Dropbox") || m.startsWith("Google Drive") ? m : "this file can't be played";
@@ -500,14 +652,54 @@ async function addData(name: string, source: string, data: Promise<ArrayBuffer>)
   }
 }
 
-async function ensureBuffer(t: Track): Promise<AudioBuffer> {
-  if (!t.buffer) {
-    t.status = "rendering…";
-    renderList();
-    t.buffer = await renderDemo(DEMOS.find((d) => d.id === t.id)!);
-    void analyseTrack(t);
+/** The room's crate, merged into the library: new tracks appear, removed ones go (unless on a deck). */
+async function refreshCrate(): Promise<void> {
+  if (!roomKeys || session?.role !== "dj") return;
+  let tracks: CrateTrack[];
+  try { tracks = await listCrate(roomKeys.id); } catch { return; }
+  const ids = new Set(tracks.map((c) => "c:" + c.id));
+  for (const c of tracks) {
+    const t = library.find((x) => x.id === "c:" + c.id);
+    if (t) { t.crate = c; if (!t.status.startsWith("uploading")) t.source = "in the crate"; continue; }
+    library.push({ id: "c:" + c.id, name: c.name, source: "in the crate", buffer: null, analysis: null, status: "", crate: c });
   }
-  return t.buffer;
+  for (let i = library.length - 1; i >= 0; i--) {
+    const t = library[i];
+    if (t.id.startsWith("c:") && t.crate && !ids.has(t.id) && loaded.a !== t && loaded.b !== t) library.splice(i, 1);
+  }
+  renderList();
+}
+
+const fetching = new Map<string, Promise<AudioBuffer>>();
+
+/** Make a track playable: render a demo, or download a crate track and its analysis. */
+function ensureBuffer(t: Track): Promise<AudioBuffer> {
+  if (t.buffer) return Promise.resolve(t.buffer);
+  const running = fetching.get(t.id);
+  if (running) return running;
+  const job = (async () => {
+    if (t.id.startsWith("demo-")) {
+      t.status = "rendering…";
+      renderList();
+      t.buffer = await renderDemo(DEMOS.find((d) => d.id === t.id)!);
+      void analyseTrack(t);
+      return t.buffer;
+    }
+    if (t.id.startsWith("c:") && roomKeys) {
+      const id = t.id.slice(2);
+      t.status = "downloading…";
+      renderList();
+      const [bytes, analysis] = await Promise.all([downloadAudio(roomKeys.id, id), downloadAnalysis(roomKeys.id, id)]);
+      t.buffer = await ctx.decodeAudioData(bytes);
+      if (analysis) { t.analysis = analysis; t.status = ""; renderList(); }
+      else void analyseTrack(t);
+      return t.buffer;
+    }
+    throw new Error("this track isn't on this phone");
+  })();
+  fetching.set(t.id, job);
+  job.catch(() => { t.status = "couldn't get this track"; renderList(); }).finally(() => fetching.delete(t.id));
+  return job;
 }
 
 async function analyseTrack(t: Track): Promise<void> {
@@ -536,8 +728,11 @@ async function analyseTrack(t: Track): Promise<void> {
 }
 
 async function loadTrack(t: Track, ch: Ch): Promise<void> {
-  if (decks[ch].playing) return; // never on a deck that's playing
-  const buf = await ensureBuffer(t);
+  if (decks[ch].playing || !mine(ch)) return; // never on a deck that's playing, never on the partner's
+  if (session && !t.id.startsWith("demo-") && !t.id.startsWith("c:")) return;
+  let buf: AudioBuffer;
+  try { buf = await ensureBuffer(t); } catch { return; }
+  if (decks[ch].playing || !mine(ch)) return; // it may have changed while the track downloaded
   loaded[ch] = t;
   overviews[ch] = null;
   decks[ch].load(buf, t.analysis?.grid ?? null);
@@ -545,23 +740,163 @@ async function loadTrack(t: Track, ch: Ch): Promise<void> {
   else refresh(); // wider screens stay in BROWSE: the waveforms above show it landed
 }
 
+/** The partner's deck (or, for a listener, both): load what the room says is on it. */
+async function loadRemote(ch: Ch, ref: TrackRef): Promise<boolean> {
+  let t = library.find((x) => x.id === ref.id);
+  if (!t) {
+    if (ref.id.startsWith("demo-") && DEMOS.some((d) => d.id === ref.id)) t = library.find((x) => x.id === ref.id);
+    else if (ref.id.startsWith("c:") && /^c:[a-z0-9]{12,32}$/.test(ref.id)) {
+      t = { id: ref.id, name: String(ref.name).slice(0, 120), source: "in the crate", buffer: null, analysis: null, status: "" };
+      library.push(t);
+    }
+  }
+  if (!t) return false;
+  try {
+    const buf = await ensureBuffer(t);
+    loaded[ch] = t;
+    overviews[ch] = null;
+    decks[ch].load(buf, t.analysis?.grid ?? null);
+    renderList();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteFromCrate(t: Track): Promise<void> {
+  if (!roomKeys || !t.id.startsWith("c:") || loaded.a === t || loaded.b === t) return;
+  t.status = "removing…";
+  renderList();
+  try {
+    await removeTrack(roomKeys, t.id.slice(2));
+    const i = library.indexOf(t);
+    if (i >= 0) library.splice(i, 1);
+    session?.bumpCrate();
+  } catch (e) {
+    t.status = (e as Error).message;
+  }
+  renderList();
+}
+
 function renderList(): void {
   const list = document.querySelector("#list");
   if (!list) return;
   // Phone: LOAD goes to the selected deck. Wider screens show both decks, so both buttons.
-  const targets: Ch[] = layout === "phone" ? [cur] : ["a", "b"];
-  list.innerHTML = library.map((t) => {
+  // In a room, only decks this phone plays.
+  const targets = (layout === "phone" ? [cur] : (["a", "b"] as Ch[])).filter((ch) => mine(ch));
+  const shown = session ? library.filter((t) => t.id.startsWith("demo-") || t.id.startsWith("c:") || t.id.startsWith("x:")) : library;
+  list.innerHTML = shown.map((t) => {
     const a = t.analysis;
-    const meta = a ? `${a.grid ? a.grid.bpm.toFixed(2) : "no beat"} · ${a.key.code} · ${clock(t.buffer!.duration)}${a.grid?.unsure ? " · check grid" : ""}` : t.status || t.source;
+    const dur = t.buffer?.duration ?? t.crate?.dur ?? 0;
+    const meta = t.status ? t.status
+      : a ? `${a.grid ? a.grid.bpm.toFixed(2) : "no beat"} · ${a.key.code} · ${clock(dur)}${a.grid?.unsure ? " · check grid" : ""}${t.crate ? " · crate" : ""}`
+      : t.crate ? `${t.crate.bpm ? t.crate.bpm.toFixed(2) : "no beat"} · ${t.crate.key || "--"} · ${clock(t.crate.dur)} · crate${t.crate.by ? ", added on " + t.crate.by.toUpperCase() : ""}`
+      : t.source;
     const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] === t);
     const tag = on.map((ch) => `<span class="mono small ${ch}">ON ${ch.toUpperCase()}</span>`).join(" ");
-    const actions = targets.filter((ch) => loaded[ch] !== t).map((ch) =>
-      `<button type="button" class="load ${ch}" data-load="${t.id}" data-to="${ch}" ${decks?.[ch].playing ? "disabled" : ""}>LOAD ${ch.toUpperCase()}</button>`).join("");
-    return `<div class="item"><div class="meta"><div class="name">${escapeHtml(t.name)}</div><div class="mono small muted">${escapeHtml(meta)}</div></div>${tag}${actions}</div>`;
+    const usable = !t.id.startsWith("x:") && !t.status.startsWith("uploading") && !t.status.startsWith("reading") && !t.status.startsWith("downloading") && !t.status.startsWith("removing");
+    const actions = usable ? targets.filter((ch) => loaded[ch] !== t).map((ch) =>
+      `<button type="button" class="load ${ch}" data-load="${t.id}" data-to="${ch}" ${decks?.[ch].playing ? "disabled" : ""}>LOAD ${ch.toUpperCase()}</button>`).join("") : "";
+    const remove = session && t.id.startsWith("c:") && t.crate && !on.length && usable ? `<button type="button" class="mini" data-remove="${t.id}" aria-label="remove from the crate">✕</button>` : "";
+    return `<div class="item"><div class="meta"><div class="name">${escapeHtml(t.name)}</div><div class="mono small muted">${escapeHtml(meta)}</div></div>${tag}${actions}${remove}</div>`;
   }).join("");
   list.querySelectorAll<HTMLButtonElement>("[data-load]").forEach((b) =>
     press(b, () => void loadTrack(library.find((t) => t.id === b.dataset.load)!, b.dataset.to as Ch))
   );
+  list.querySelectorAll<HTMLButtonElement>("[data-remove]").forEach((b) =>
+    press(b, () => { const t = library.find((x) => x.id === b.dataset.remove); if (t) void deleteFromCrate(t); })
+  );
+}
+
+// ---------- room chrome ----------
+let mixerFingers = 0;
+/** Does this phone play this deck? Alone: both. In a room: the session decides. */
+function mine(ch: Ch): boolean {
+  return !session || session.controls(ch);
+}
+/** Listeners can't touch the mixer. */
+function mixerOpen(): boolean {
+  return !session || session.role === "dj";
+}
+
+function links(): { dj: string; listen: string } {
+  const base = `${location.origin}/r/${roomKeys?.id ?? ""}`;
+  return { dj: roomKeys?.secret ? `${base}#k=${roomKeys.secret}` : "", listen: base };
+}
+
+function openSheet(): void {
+  if (!session) return;
+  roomChrome();
+  $("#copied").textContent = "";
+  $("#sheet").hidden = false;
+}
+
+async function copyLink(which: "dj" | "listen"): Promise<void> {
+  const url = links()[which];
+  try {
+    await navigator.clipboard.writeText(url);
+    $("#copied").textContent = which === "dj" ? "DJ link copied. send it to the other DJ only: it lets them play." : "listen link copied.";
+  } catch {
+    $("#copied").textContent = "couldn't copy: press and hold the link text instead.";
+  }
+}
+
+async function shareLink(which: "dj" | "listen"): Promise<void> {
+  const url = links()[which];
+  if (navigator.share) {
+    try { await navigator.share({ title: which === "dj" ? "amp · play back to back with me" : "amp · listen live", url }); } catch { /* closed */ }
+  } else {
+    await copyLink(which);
+  }
+}
+
+function leaveRoom(): void {
+  session?.leave();
+  session = null;
+  void ctx?.close();
+  location.assign("/");
+}
+
+function roomChrome(): void {
+  const chip = document.querySelector<HTMLButtonElement>("#roomChip");
+  if (!chip) return;
+  const main = $("main.deck");
+  if (!session) { chip.hidden = true; main.dataset.role = "solo"; return; }
+  const s = session;
+  main.dataset.role = s.role;
+  chip.hidden = false;
+  const partner = s.partner();
+  // A listener counts themself; a DJ counts the people listening.
+  const heads = s.listeners + (s.role === "listen" ? 1 : 0);
+  const crowd = `${heads} listening`;
+  const state = s.status === "live" ? "" : s.status === "connecting" ? "connecting…" : s.status === "offline" ? "offline" : "reconnecting…";
+  if (state) chip.textContent = state;
+  else if (s.role === "listen") chip.textContent = `● LIVE · ${crowd}`;
+  else if (s.boothFull) chip.textContent = `booth full · watching`;
+  else chip.textContent = partner ? `● B2B · ${crowd}` : `waiting for ${other(s.home).toUpperCase()} · ${crowd}`;
+  chip.classList.toggle("live", !state && (s.role === "listen" || !!partner));
+  for (const ch of ["a", "b"] as Ch[]) {
+    const remote = !s.controls(ch);
+    $$(`.part[data-ch="${ch}"]`).forEach((p) => p.classList.toggle("remote", remote));
+    const who = inDeck(ch, "[data-who]");
+    who.textContent = s.role === "listen" ? "" : s.controls(ch) ? (ch === s.home ? " · YOU" : " · YOU (DJ " + ch.toUpperCase() + " AWAY)") : " · PARTNER";
+  }
+  const lines: string[] = [];
+  if (s.role === "dj") {
+    lines.push(s.boothFull ? "both decks are taken: you hear the room as it plays. when a DJ leaves, their deck is yours." : `you play deck ${s.home.toUpperCase()}. ${partner ? `DJ ${partner.home.toUpperCase()} is here.` : `DJ ${other(s.home).toUpperCase()} isn't here yet: send them the DJ link. until then you play both decks.`}`);
+  } else {
+    lines.push("you're listening.");
+  }
+  lines.push(`${heads} ${heads === 1 ? "person" : "people"} listening.`);
+  $("#sheetWho").textContent = lines.join(" ");
+  $("#djLinkRow").hidden = s.role !== "dj";
+  const l = links();
+  $("#djLink").textContent = l.dj.replace(/^https?:\/\//, "").replace(/#k=.*/, "#k=…");
+  $("#listenLink").textContent = l.listen.replace(/^https?:\/\//, "");
+  if (s.role === "listen") {
+    const djs = s.peers.length;
+    $("#listenStatus").textContent = state || (djs ? `LIVE · ${djs === 2 ? "back to back" : "1 DJ"} · ${crowd}` : "waiting for the DJs");
+  }
 }
 
 function escapeHtml(s: string): string {
@@ -614,6 +949,7 @@ function refresh(): void {
 
 let lastSize = "";
 function frame(): void {
+  session?.frame();
   if (decks) {
     // After a rotation or resize, fader knobs need placing again.
     const size = `${innerWidth}x${innerHeight}:${layout}:${tab}`;

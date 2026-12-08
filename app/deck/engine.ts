@@ -60,6 +60,8 @@ export class Deck {
   private wasPlaying = false;
 
   onChange: () => void = () => {};
+  /** Every change of position or speed, including jog moves (a room publishes these). */
+  onMotion: () => void = () => {};
 
   constructor(readonly ctx: AudioContext) {
     this.out = ctx.createGain();
@@ -67,6 +69,38 @@ export class Deck {
 
   get duration(): number {
     return this.buf?.duration ?? 0;
+  }
+
+  /** How fast the deck is moving right now, in seconds of track per second (0 held, negative backwards). */
+  get motion(): number {
+    return this.speed;
+  }
+
+  /** True while CUE is held to preview or the platter is being scratched. */
+  get busy(): boolean {
+    return this.previewing || this.scratching;
+  }
+
+  /**
+   * Follow a deck driven from another phone: take its settings and move to
+   * where it is now. Restarts the source only when the speed or loop changed
+   * or the position is more than 20 ms off, so small network jitter is not heard.
+   */
+  follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null }): void {
+    if (!this.buf) return;
+    this.pitch = Math.max(-8, Math.min(8, f.pitch));
+    this.bend = 0;
+    this.cue = f.cue;
+    this.hotCues = [0, 1, 2, 3].map((i) => (typeof f.hot[i] === "number" ? f.hot[i] : null));
+    this.previewing = false;
+    this.scratching = false;
+    const loopChanged = (this.loop?.start ?? -1) !== (f.loop?.start ?? -1) || (this.loop?.end ?? -1) !== (f.loop?.end ?? -1);
+    this.loop = f.loop ? { ...f.loop } : null;
+    this.playing = f.playing;
+    const pos = Math.max(0, Math.min(this.duration, f.pos));
+    const off = Math.abs(pos - this.position());
+    if (loopChanged || Math.abs(this.speed - f.speed) > 1e-4 || off > 0.02 || (f.speed !== 0 && !this.src)) this.run(pos, f.speed);
+    this.onChange();
   }
 
   /** Speed the fader and jog ask for, 1 = original tempo. */
@@ -297,6 +331,7 @@ export class Deck {
     this.anchorPos = pos;
     this.anchorAt = this.ctx.currentTime;
     this.speed = speed;
+    this.onMotion();
   }
 
   /** New speed from the fader or the jog, without restarting the source. */

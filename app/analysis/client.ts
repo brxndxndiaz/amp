@@ -15,7 +15,7 @@ export async function toAnalysisPcm(buf: AudioBuffer): Promise<Float32Array> {
 /** Runs the analysis worker once; the worker file loads only now (it carries Essentia's 2.5 MB). */
 export function analyse(pcm: Float32Array, onStage: (stage: string) => void): Promise<AnalysisResult> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./analysis.js", location.href));
+    const worker = new Worker(new URL("/analysis.js", location.href));
     worker.onmessage = (e) => {
       if (e.data.stage) onStage(e.data.stage);
       if (e.data.result) {

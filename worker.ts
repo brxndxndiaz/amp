@@ -7,7 +7,8 @@ import { migrations } from "./tapedb/migrations.gen";
 import { AMP_WORKSPACE_ID as AMP_WORKSPACE } from "./app/sync/workspace";
 
 const COOKIE = "amp_id";
-const ROOM = /^room:[a-z0-9-]{1,40}$/;
+/** Presence room per amp room; the id is 16 bytes of the room key's hash, base64url (app/room/keys.ts). */
+const ROOM = /^room:[A-Za-z0-9_-]{22}$/;
 
 function readCookie(headers: Headers): string | null {
   const raw = headers.get("cookie") ?? "";
@@ -49,6 +50,123 @@ export const WorkspaceRoom = tapedb.WorkspaceRoom;
 
 interface AmpEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
+  CRATE: R2Bucket;
+}
+
+// ---------- the crate: tracks a room's DJs added, in R2 ----------
+// Anyone with the room id (the listen link) may read; only a request signed
+// with the room's private key (the DJ link) may add or remove. Nothing about a
+// room is stored but its files.
+const CRATE_PATH = /^\/crate\/([A-Za-z0-9_-]{22})(?:\/([a-z0-9]{12,32})(?:\/(audio|analysis))?)?$/;
+const TRACK_MAX = 20 * 1024 * 1024;
+const ROOM_MAX = 100 * 1024 * 1024;
+const ANALYSIS_MAX = 2 * 1024 * 1024;
+
+function b64uDecode(text: string): Uint8Array<ArrayBuffer> {
+  const s = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4));
+  const u = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  return u;
+}
+
+function b64uEncode(bytes: Uint8Array): string {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** The request carries the room's public key and a signature over method, path, time, length and metadata. */
+async function verifyCrate(request: Request, room: string, path: string): Promise<boolean> {
+  try {
+    const pub = request.headers.get("x-amp-pub") ?? "";
+    const sig = request.headers.get("x-amp-sig") ?? "";
+    const ts = Number(request.headers.get("x-amp-ts"));
+    if (!pub || !sig || !Number.isFinite(ts) || Math.abs(Date.now() - ts) > 5 * 60_000) return false;
+    const raw = b64uDecode(pub);
+    if (raw.length !== 65) return false;
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
+    if (b64uEncode(hash.slice(0, 16)) !== room) return false;
+    const key = await crypto.subtle.importKey("raw", raw, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    const message = `${request.method}\n${path}\n${ts}\n${request.headers.get("content-length") ?? "0"}\n${request.headers.get("x-amp-meta") ?? ""}`;
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, b64uDecode(sig), new TextEncoder().encode(message));
+  } catch {
+    return false;
+  }
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+async function crate(request: Request, env: AmpEnv, url: URL): Promise<Response> {
+  const m = CRATE_PATH.exec(url.pathname);
+  if (!m) return json({ error: "not_found" }, 404);
+  const [, room, id, part] = m;
+  const prefix = `${room}/`;
+
+  if (request.method === "GET" && !id) {
+    const tracks: unknown[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await env.CRATE.list({ prefix, cursor, include: ["customMetadata"] });
+      for (const o of page.objects) {
+        if (!o.key.endsWith("/audio")) continue;
+        const meta = o.customMetadata ?? {};
+        tracks.push({ id: o.key.slice(prefix.length, -"/audio".length), size: o.size, at: o.uploaded.getTime(), name: meta.name ?? "track", by: meta.by ?? "", dur: Number(meta.dur) || 0, bpm: Number(meta.bpm) || 0, key: meta.key ?? "" });
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    return json({ tracks });
+  }
+
+  if (request.method === "GET" && id && part) {
+    const object = await env.CRATE.get(`${prefix}${id}/${part}`);
+    if (!object) return json({ error: "not_found" }, 404);
+    return new Response(object.body, {
+      headers: {
+        "content-type": object.httpMetadata?.contentType ?? (part === "analysis" ? "application/json" : "application/octet-stream"),
+        "content-length": String(object.size),
+        // A track id is never reused, so its bytes never change.
+        "cache-control": "private, max-age=86400, immutable",
+      },
+    });
+  }
+
+  if (request.method === "PUT" && id && part) {
+    if (!(await verifyCrate(request, room, url.pathname))) return json({ error: "not_a_dj" }, 403);
+    const size = Number(request.headers.get("content-length"));
+    if (!Number.isFinite(size) || size <= 0) return json({ error: "length_required" }, 411);
+    if (part === "analysis") {
+      if (size > ANALYSIS_MAX) return json({ error: "too_large" }, 413);
+      await env.CRATE.put(`${prefix}${id}/analysis`, request.body, { httpMetadata: { contentType: "application/json" } });
+      return json({ ok: true }, 201);
+    }
+    if (size > TRACK_MAX) return json({ error: "track_too_large", max: TRACK_MAX }, 413);
+    let used = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await env.CRATE.list({ prefix, cursor });
+      for (const o of page.objects) if (o.key.endsWith("/audio") && o.key !== `${prefix}${id}/audio`) used += o.size;
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    if (used + size > ROOM_MAX) return json({ error: "crate_full", max: ROOM_MAX, used }, 413);
+    let meta: Record<string, unknown> = {};
+    try { meta = JSON.parse(decodeURIComponent(request.headers.get("x-amp-meta") ?? "{}")); } catch { meta = {}; }
+    const text = (v: unknown, n: number) => String(v ?? "").slice(0, n);
+    const type = request.headers.get("content-type") ?? "";
+    await env.CRATE.put(`${prefix}${id}/audio`, request.body, {
+      httpMetadata: { contentType: /^audio\/[a-z0-9.+-]+$/i.test(type) ? type : "application/octet-stream" },
+      customMetadata: { name: text(meta.name, 120) || "track", by: text(meta.by, 1), dur: text(meta.dur, 12), bpm: text(meta.bpm, 12), key: text(meta.key, 4) },
+    });
+    return json({ ok: true }, 201);
+  }
+
+  if (request.method === "DELETE" && id && !part) {
+    if (!(await verifyCrate(request, room, url.pathname))) return json({ error: "not_a_dj" }, 403);
+    await env.CRATE.delete([`${prefix}${id}/audio`, `${prefix}${id}/analysis`]);
+    return json({ ok: true });
+  }
+
+  return json({ error: "method_not_allowed" }, 405);
 }
 
 export default {
@@ -61,6 +179,8 @@ export default {
         headers: { "content-type": "application/json", "cache-control": "no-store" },
       });
     }
+
+    if (url.pathname.startsWith("/crate/")) return crate(request, env, url);
 
     // The claim route: hand out an anonymous id first if this browser has none.
     if (url.pathname === "/_tapedb/claim" && request.method === "POST") {
