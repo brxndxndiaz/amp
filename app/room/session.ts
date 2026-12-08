@@ -159,7 +159,7 @@ export class RoomSession {
   }
 
   async start(): Promise<void> {
-    await startClock();
+    await startClock(this.role === "dj" ? 20_000 : 60_000);
     const claim = async (): Promise<string> => {
       const response = await fetch("/_tapedb/claim", {
         method: "POST",
