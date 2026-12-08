@@ -185,13 +185,16 @@ export function drawOverview(c: HTMLCanvasElement, deck: Deck, img: { dim: HTMLC
   line(g, px(deck.position()), 0, px(deck.position()), h, COLORS.head, 2 * dpr);
 }
 
-export function drawJog(c: HTMLCanvasElement, deck: Deck, touched: "none" | "top" | "ring", accent: string): void {
+export function drawJog(c: HTMLCanvasElement, deck: Deck, touched: "none" | "top" | "ring", accent: string, mode: "cdj" | "vinyl" = "vinyl", top = 0.75): void {
   const { w, h, dpr, g } = fitCanvas(c);
   const r = Math.min(w, h) / 2 - 2 * dpr, cx = w / 2, cy = h / 2;
   g.clearRect(0, 0, w, h);
   g.fillStyle = "#1C1C22";
   g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
-  g.strokeStyle = touched === "ring" ? accent : COLORS.line;
+  // CDJ mode: the whole wheel is one control, so any touch lights all of it.
+  const ringLit = touched === "ring" || (mode === "cdj" && touched !== "none");
+  const topLit = touched === "top" || (mode === "cdj" && touched !== "none");
+  g.strokeStyle = ringLit ? accent : COLORS.line;
   g.lineWidth = 2 * dpr;
   g.stroke();
   for (let i = 0; i < 60; i++) {
@@ -199,10 +202,10 @@ export function drawJog(c: HTMLCanvasElement, deck: Deck, touched: "none" | "top
     const r1 = r * 0.87, r2 = i % 5 === 0 ? r * 0.96 : r * 0.92;
     line(g, cx + Math.sin(a) * r1, cy - Math.cos(a) * r1, cx + Math.sin(a) * r2, cy - Math.cos(a) * r2, "#3A3A44", 2 * dpr);
   }
-  const ri = r * 0.75;
-  g.fillStyle = touched === "top" ? "#1D1A18" : "#15151A";
+  const ri = r * top;
+  g.fillStyle = topLit ? "#1D1A18" : "#15151A";
   g.beginPath(); g.arc(cx, cy, ri, 0, Math.PI * 2); g.fill();
-  g.strokeStyle = touched === "top" ? accent : COLORS.line;
+  g.strokeStyle = topLit ? accent : COLORS.line;
   g.lineWidth = 1 * dpr;
   g.stroke();
   // Position marker: one turn per 1.8 s of track, like a record at 33 1/3.
@@ -217,7 +220,7 @@ export function drawJog(c: HTMLCanvasElement, deck: Deck, touched: "none" | "top
   g.fillText(t, cx, cy - 4 * dpr);
   g.fillStyle = COLORS.muted;
   g.font = `400 ${10 * dpr}px "JetBrains Mono", monospace`;
-  g.fillText("VINYL", cx, cy + 18 * dpr);
+  g.fillText(deck.playing || !deck.buf ? (mode === "vinyl" ? "VINYL" : "CDJ") : "SEARCH", cx, cy + 18 * dpr);
 }
 
 export function clock(s: number): string {
@@ -247,7 +250,7 @@ function label(g: CanvasRenderingContext2D, text: string, x: number, y: number, 
 }
 
 /** A mixer knob: -1..1 shown as -135°..+135°. */
-export function drawKnob(c: HTMLCanvasElement, value: number, color: string): void {
+export function drawKnob(c: HTMLCanvasElement, value: number, color: string, fromMin = false): void {
   const { w, h, dpr, g } = fitCanvas(c);
   g.clearRect(0, 0, w, h);
   const r = Math.min(w, h) / 2 - 2 * dpr, cx = w / 2, cy = h / 2;
@@ -257,11 +260,14 @@ export function drawKnob(c: HTMLCanvasElement, value: number, color: string): vo
   const start = -Math.PI / 2 - (3 * Math.PI) / 4, ang = -Math.PI / 2 + value * (3 * Math.PI) / 4;
   g.strokeStyle = "#2A2A32"; g.lineWidth = 3 * dpr;
   g.beginPath(); g.arc(cx, cy, r - 5 * dpr, start, start + (3 * Math.PI) / 2); g.stroke();
-  if (Math.abs(value) > 0.01) {
+  // Centre knobs (EQ, filter, mix) light from the middle; volume knobs from the bottom.
+  const from = fromMin ? start : -Math.PI / 2;
+  const lit = fromMin ? value > -0.99 : Math.abs(value) > 0.01;
+  if (lit) {
     g.strokeStyle = color;
-    g.beginPath(); g.arc(cx, cy, r - 5 * dpr, Math.min(-Math.PI / 2, ang), Math.max(-Math.PI / 2, ang)); g.stroke();
+    g.beginPath(); g.arc(cx, cy, r - 5 * dpr, Math.min(from, ang), Math.max(from, ang)); g.stroke();
   }
-  line(g, cx, cy, cx + Math.cos(ang) * (r - 6 * dpr), cy + Math.sin(ang) * (r - 6 * dpr), Math.abs(value) > 0.01 ? color : COLORS.head, 3 * dpr);
+  line(g, cx, cy, cx + Math.cos(ang) * (r - 6 * dpr), cy + Math.sin(ang) * (r - 6 * dpr), lit ? color : COLORS.head, 3 * dpr);
 }
 
 /** A 12-segment level meter, bottom up. */

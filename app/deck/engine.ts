@@ -27,6 +27,8 @@ export interface Loop {
 const FADE = 0.004;
 /** Seconds of track per platter turn: a record at 33 1/3 rpm. */
 export const SECONDS_PER_TURN = 1.8;
+/** CDJs search in frames of 1/75 s, as on a CD. */
+export const FRAMES_PER_SECOND = 75;
 
 export class Deck {
   readonly out: GainNode;
@@ -171,6 +173,36 @@ export class Deck {
     if (!this.buf) return;
     this.run(Math.max(0, Math.min(this.duration, pos)), this.playing ? this.rate : 0);
     this.onChange();
+  }
+
+  /**
+   * CDJ frame search: the jog while paused moves in whole frames (1/75 s) and
+   * each step is heard for a moment, so the kick can be found by ear.
+   */
+  frameSearch(frames: number): void {
+    if (!this.buf || this.playing || this.previewing || !frames) return;
+    const pos = Math.max(0, Math.min(this.duration, (Math.round(this.position() * FRAMES_PER_SECOND) + frames) / FRAMES_PER_SECOND));
+    this.run(pos, 0);
+    this.blip(pos);
+    this.onChange();
+  }
+
+  private lastBlip = 0;
+  /** A short slice of audio at `pos`, for frame search. */
+  private blip(pos: number): void {
+    const now = this.ctx.currentTime;
+    if (!this.buf || now - this.lastBlip < 0.035) return;
+    this.lastBlip = now;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.buf;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(1, now + 0.003);
+    g.gain.setValueAtTime(1, now + 0.045);
+    g.gain.linearRampToValueAtTime(0, now + 0.06);
+    src.connect(g).connect(this.out);
+    src.start(now, Math.min(this.duration - 0.001, pos));
+    src.stop(now + 0.065);
   }
 
   /** Move while paused, as with needle search on the waveform strip. */

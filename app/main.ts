@@ -10,7 +10,7 @@
 import { analyse, toAnalysisPcm } from "./analysis/client";
 import type { AnalysisResult } from "./analysis/types";
 import { DEMOS, renderDemo } from "./deck/demo";
-import { Deck, SECONDS_PER_TURN } from "./deck/engine";
+import { Deck, FRAMES_PER_SECOND, SECONDS_PER_TURN } from "./deck/engine";
 import { Mixer, type Ch, type ChannelState } from "./mix/mixer";
 import { chooseFromDropbox, dropboxAvailable, preloadDropbox } from "./sources/dropbox";
 import { chooseFromDrive, driveAvailable, preloadDrive } from "./sources/gdrive";
@@ -37,6 +37,14 @@ const overviews: Record<Ch, ReturnType<typeof overviewImage> | null> = { a: null
 let cur: Ch = "a";
 let tab: "DECK" | "MIX" | "BROWSE" = "DECK";
 const jogTouch: Record<Ch, "none" | "top" | "ring"> = { a: "none", b: "none" };
+/**
+ * JOG MODE, as on a CDJ. CDJ (the default): the whole wheel nudges the tempo while
+ * playing. VINYL: the top scratches (the record stops under the finger), the ring nudges.
+ * Paused, both modes frame-search.
+ */
+const jogMode: Record<Ch, "cdj" | "vinyl"> = { a: "cdj", b: "cdj" };
+/** Inner part of the wheel that counts as the platter top in VINYL mode. */
+const TOP = 0.6;
 const other = (ch: Ch): Ch => (ch === "a" ? "b" : "a");
 const deck = () => decks[cur];
 
@@ -56,10 +64,7 @@ async function start(): Promise<void> {
   keepAudioAwake();
   decks = { a: new Deck(ctx), b: new Deck(ctx) };
   mixer = new Mixer(ctx, { a: decks.a.out, b: decks.b.out });
-  const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -3;
-  limiter.ratio.value = 12;
-  mixer.master.connect(limiter).connect(ctx.destination);
+  mixer.output.connect(ctx.destination); // the headphone mix (claude/amp.md, "Headphones")
   decks.a.onChange = decks.b.onChange = refresh;
   buildScreen();
   (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, get cur() { return cur; } };
@@ -104,6 +109,11 @@ function pickLayout(): Layout {
   return "phone";
 }
 
+// Logos are inline SVG (no <img>: touch rules). Dropbox glyph and Google Drive logo, used to name those sources.
+const DROPBOX_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M6 1.807L0 5.629l6 3.822 6.001-3.822L6 1.807zM18 1.807l-6 3.822 6 3.822 6-3.822-6-3.822zM0 13.274l6 3.822 6.001-3.822L6 9.452l-6 3.822zM18 9.452l-6 3.822 6 3.822 6-3.822-6-3.822zM6 18.371l6.001 3.822 6-3.822-6-3.822L6 18.371z"/></svg>`;
+const DRIVE_ICON = `<svg width="22" height="20" viewBox="0 0 87.3 78" aria-hidden="true"><path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/><path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/><path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/><path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/><path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/><path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/></svg>`;
+const PHONES_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="2.5" y="14" width="5" height="8" rx="1.5" fill="currentColor"/><rect x="16.5" y="14" width="5" height="8" rx="1.5" fill="currentColor"/></svg>`;
+
 function head(ch: Ch): string {
   return `<div class="part head" data-ch="${ch}">
     <div class="headtop"><span class="mono small deckname">DECK ${ch.toUpperCase()}</span><span class="lamp mono small" data-lamp>○ OFF AIR</span></div>
@@ -125,7 +135,7 @@ function body(ch: Ch): string {
       </div>
       <canvas class="jog" data-jog aria-label="deck ${ch.toUpperCase()} jog wheel: top to scratch, ring to nudge"></canvas>
       <div class="right">
-        <button type="button" class="mini later" disabled>MT</button>
+        <button type="button" class="mini vinyl" data-vinyl aria-label="jog mode: vinyl">VINYL</button>
         <button type="button" class="mini sync" data-sync>SYNC</button>
         <div class="fader" data-tempo aria-label="deck ${ch.toUpperCase()} tempo"><span class="track"></span><span class="zero"></span><span class="knob"></span></div>
         <span class="mono tiny muted">TEMPO</span>
@@ -141,6 +151,7 @@ function strip(ch: Ch): string {
   return `<div class="strip ${ch}">
     <span class="mono small deckname">DECK ${ch.toUpperCase()}</span>
     <div class="knobs">${knob("hi", "HI")}${knob("mid", "MID")}${knob("low", "LOW")}${knob("filter", "FILTER")}</div>
+    <button type="button" class="pfl" data-pfl="${ch}" aria-label="cue deck ${ch.toUpperCase()} in the headphones">${PHONES_ICON}CUE</button>
     <div class="chan"><canvas class="meter" data-meter="${ch}"></canvas><div class="vfader" data-chfader="${ch}" aria-label="channel ${ch.toUpperCase()}"><span class="track"></span><span class="knob2"></span></div></div>
     <span class="mono tiny onair" data-onair="${ch}">ON AIR</span>
   </div>`;
@@ -174,7 +185,14 @@ function buildScreen(): void {
   ${body("a")}${body("b")}
   <section id="mixView" class="mixview">
     <div class="strips">${strip("a")}${strip("b")}</div>
-    <div class="xwrap"><div class="row"><span class="mono small a">A</span><span class="mono tiny muted">CROSSFADER</span><span class="mono small b">B</span></div>
+    <div class="xwrap">
+      <div class="phones" role="group" aria-label="headphones">
+        <span class="mono tiny muted plabel">${PHONES_ICON}PHONES</span>
+        <div class="knobwrap"><canvas class="knob" data-phones="mix" aria-label="headphones: cue to master"></canvas><span class="mono tiny muted">CUE · MST</span></div>
+        <div class="knobwrap"><canvas class="knob" data-phones="level" aria-label="headphones level"></canvas><span class="mono tiny muted">LEVEL</span></div>
+        <div class="knobwrap"><button type="button" class="mini split" data-split aria-label="mono split: cue left, master right">SPLIT</button><span class="mono tiny muted">MONO</span></div>
+      </div>
+      <div class="row"><span class="mono small a">A</span><span class="mono tiny muted">CROSSFADER</span><span class="mono small b">B</span></div>
       <div class="xfader" id="xfader" aria-label="crossfader"><span class="track"></span><span class="zero"></span><span class="knob3"></span></div></div>
   </section>
   <section id="browseView" class="browseview">
@@ -182,7 +200,7 @@ function buildScreen(): void {
     <div id="list" class="list"></div>
     <div class="grow"></div>
     <div class="adds">
-      <div class="cloud"><button type="button" class="btn ghost" id="addDropbox" hidden>Dropbox</button><button type="button" class="btn ghost" id="addDrive" hidden>Google Drive</button></div>
+      <div class="cloud"><button type="button" class="btn ghost" id="addDropbox" hidden>${DROPBOX_ICON}Dropbox</button><button type="button" class="btn ghost" id="addDrive" hidden>${DRIVE_ICON}Google Drive</button></div>
       <button type="button" class="btn fg" id="addFile">add a track from this device</button>
     </div>
     <input type="file" id="file" accept="audio/*" hidden>
@@ -198,6 +216,7 @@ function buildScreen(): void {
     hold(inDeck(ch, "[data-cue]"), () => d().cueDown(), () => d().cueUp());
     press(inDeck(ch, "[data-play]"), () => d().playPause());
     press(inDeck(ch, "[data-sync]"), () => sync(ch));
+    press(inDeck(ch, "[data-vinyl]"), () => { jogMode[ch] = jogMode[ch] === "cdj" ? "vinyl" : "cdj"; refresh(); });
     allInDeck(ch, "[data-hot]").forEach((b) => press(b, () => d().hotCue(Number(b.dataset.hot))));
     allInDeck(ch, "[data-loop]").forEach((b) => press(b, () => d().toggleLoop(Number(b.dataset.loop))));
     wireJog(inDeck<HTMLCanvasElement>(ch, "[data-jog]"), ch);
@@ -227,7 +246,14 @@ function buildScreen(): void {
     (e.target as HTMLInputElement).value = "";
   });
   // Mixer: knobs turn with an up/down drag; faders and crossfader follow the finger.
-  $$<HTMLCanvasElement>("[data-knob]").forEach((k) => wireKnob(k));
+  $$<HTMLCanvasElement>("[data-knob]").forEach((k) => {
+    const ch = k.dataset.ch as Ch, key = k.dataset.knob as keyof ChannelState;
+    wireDial(k, () => mixer.state[ch][key], (v) => mixer.set(ch, key, v), true);
+  });
+  wireDial($<HTMLCanvasElement>('[data-phones="mix"]'), () => mixer.phones.mix, (v) => mixer.setPhones("mix", v), true);
+  wireDial($<HTMLCanvasElement>('[data-phones="level"]'), () => mixer.phones.level, (v) => mixer.setPhones("level", v), false);
+  $$("[data-pfl]").forEach((b) => press(b, () => { mixer.toggleCue(b.dataset.pfl as Ch); refresh(); }));
+  press($("[data-split]"), () => { mixer.toggleSplit(); refresh(); });
   $$("[data-chfader]").forEach((f) => drag(f, (_x, fy) => { mixer.set(f.dataset.chfader as Ch, "fader", 1 - fy); refresh(); }));
   drag($("#xfader"), (fx) => {
     let v = fx * 2 - 1;
@@ -322,29 +348,29 @@ function drag(el: HTMLElement, fn: (fx: number, fy: number) => void): void {
   el.addEventListener("pointermove", (e) => { if (el.hasPointerCapture(e.pointerId)) at(e); });
 }
 
-/** Knob: drag up to turn right, down to turn left; snaps to the middle. */
-function wireKnob(c: HTMLCanvasElement): void {
-  const ch = c.dataset.ch as Ch, key = c.dataset.knob as keyof ChannelState;
+/** Knob: drag up to turn right, down to turn left; centre knobs snap to the middle. */
+function wireDial(c: HTMLCanvasElement, get: () => number, set: (v: number) => void, snapToMiddle: boolean): void {
   let startY = 0, startV = 0;
   c.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     capture(c, e);
     startY = e.clientY;
-    startV = mixer.state[ch][key];
+    startV = get();
   });
   c.addEventListener("pointermove", (e) => {
     if (!c.hasPointerCapture(e.pointerId)) return;
     let v = startV + (startY - e.clientY) / 120;
-    if (Math.abs(v) < 0.05) v = 0;
-    mixer.set(ch, key, v);
+    if (snapToMiddle && Math.abs(v) < 0.05) v = 0;
+    set(v);
     refresh();
   });
 }
 
-// ---------- jog: top = vinyl scratch, ring = nudge (or search while paused) ----------
+// ---------- jog: as on a CDJ (see jogMode) ----------
 function wireJog(c: HTMLCanvasElement, ch: Ch): void {
   const d = () => decks[ch];
-  let lastAngle = 0, lastT = 0, idle = 0;
+  let lastAngle = 0, lastT = 0, idle = 0, frames = 0;
+  let action: "none" | "scratch" | "bend" | "search" = "none";
   const angleOf = (e: PointerEvent) => {
     const r = c.getBoundingClientRect();
     return Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2)));
@@ -354,33 +380,43 @@ function wireJog(c: HTMLCanvasElement, ch: Ch): void {
     e.preventDefault();
     capture(c, e);
     const r = c.getBoundingClientRect();
-    const dist = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
-    jogTouch[ch] = dist < (r.width / 2) * 0.75 ? "top" : "ring";
+    const radius = Math.min(r.width, r.height) / 2;
+    const onTop = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2)) < radius * TOP;
+    jogTouch[ch] = onTop ? "top" : "ring";
     lastAngle = angleOf(e);
     lastT = performance.now();
-    if (jogTouch[ch] === "top") d().scratchStart();
+    frames = 0;
+    if (!d().playing) action = "search";                       // paused: frame search, both modes
+    else if (jogMode[ch] === "vinyl" && onTop) action = "scratch"; // VINYL top: the record stops under the finger
+    else action = "bend";                                        // CDJ mode, or the ring: nudge
+    if (action === "scratch") d().scratchStart();
   });
   c.addEventListener("pointermove", (e) => {
-    if (jogTouch[ch] === "none") return;
+    if (action === "none") return;
     const a = angleOf(e), now = performance.now();
     let da = a - lastAngle;
     if (da > Math.PI) da -= 2 * Math.PI;
     if (da < -Math.PI) da += 2 * Math.PI;
     const dt = Math.max(0.004, (now - lastT) / 1000);
     lastAngle = a; lastT = now;
-    const trackSeconds = (da / (2 * Math.PI)) * SECONDS_PER_TURN;
-    if (jogTouch[ch] === "top") d().scratchSpeed(trackSeconds / dt);
-    else if (d().playing) d().setBend(((da / (2 * Math.PI)) / dt) * 0.1); // one turn a second = 10%
-    else d().seek(d().position() + trackSeconds);
+    const turns = da / (2 * Math.PI);
+    if (action === "scratch") d().scratchSpeed((turns * SECONDS_PER_TURN) / dt);
+    else if (action === "bend") d().setBend((turns / dt) * 0.1); // one turn a second = 10% faster
+    else {
+      frames += turns * SECONDS_PER_TURN * FRAMES_PER_SECOND;
+      const n = Math.trunc(frames);
+      if (n) { frames -= n; d().frameSearch(n); }
+    }
     clearTimeout(idle);
     idle = window.setTimeout(() => {
-      if (jogTouch[ch] === "top") d().scratchSpeed(0); // finger resting: the record stops
-      if (jogTouch[ch] === "ring") d().setBend(0);
+      if (action === "scratch") d().scratchSpeed(0); // finger resting: the record stops
+      if (action === "bend") d().setBend(0);
     }, 40);
   });
   const release = () => {
-    if (jogTouch[ch] === "top") d().scratchEnd();
-    if (jogTouch[ch] === "ring") d().setBend(0);
+    if (action === "scratch") d().scratchEnd();
+    if (action === "bend") d().setBend(0);
+    action = "none";
     jogTouch[ch] = "none";
     clearTimeout(idle);
   };
@@ -548,6 +584,9 @@ function refresh(): void {
     allInDeck(ch, "[data-loop]").forEach((b) => b.classList.toggle("on", d.loop?.beats === Number(b.dataset.loop)));
     const fader = inDeck(ch, "[data-tempo]"), knob = fader.querySelector<HTMLElement>(".knob")!;
     knob.style.top = `${12 + ((d.pitch / 8 + 1) / 2) * (fader.clientHeight - 24) - 11}px`;
+    const vinyl = inDeck(ch, "[data-vinyl]");
+    vinyl.classList.toggle("on", jogMode[ch] === "vinyl");
+    vinyl.setAttribute("aria-pressed", String(jogMode[ch] === "vinyl"));
     const air = mixer.onAir(ch) && d.playing;
     const lamp = inDeck(ch, "[data-lamp]");
     lamp.textContent = air ? "● ON AIR" : "○ OFF AIR";
@@ -566,6 +605,10 @@ function refresh(): void {
   const x = $("#xfader"), xk = x.querySelector<HTMLElement>(".knob3")!;
   xk.style.left = `${12 + ((mixer.xfader + 1) / 2) * (x.clientWidth - 24) - 13}px`;
   $$("[data-onair]").forEach((s) => s.classList.toggle("on", mixer.onAir(s.dataset.onair as Ch)));
+  $$("[data-pfl]").forEach((b) => { const on = mixer.cue[b.dataset.pfl as Ch]; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+  const split = $("[data-split]");
+  split.classList.toggle("on", mixer.phones.split);
+  split.setAttribute("aria-pressed", String(mixer.phones.split));
   if (tab === "BROWSE") renderList();
 }
 
@@ -589,7 +632,7 @@ function frame(): void {
       const pos = d.position();
       inDeck(ch, "[data-times]").textContent = d.buf ? `${clock(pos)}  -${clock(Math.max(0, d.duration - pos))}` : "--:--  --:--";
       const jog = inDeck<HTMLCanvasElement>(ch, "[data-jog]");
-      if (shown(jog)) drawJog(jog, d, jogTouch[ch], PALETTES[ch].accent);
+      if (shown(jog)) drawJog(jog, d, jogTouch[ch], PALETTES[ch].accent, jogMode[ch], TOP);
     }
     const zoom = $<HTMLCanvasElement>("#zoom");
     if (shown(zoom)) {
@@ -605,6 +648,8 @@ function frame(): void {
     const mix = $("#mixView");
     if (shown(mix)) {
       $$<HTMLCanvasElement>("[data-knob]").forEach((k) => drawKnob(k, mixer.state[k.dataset.ch as Ch][k.dataset.knob as keyof ChannelState], PALETTES[k.dataset.ch as Ch].accent));
+      drawKnob($<HTMLCanvasElement>('[data-phones="mix"]'), mixer.phones.mix, "#EDEDEA");
+      drawKnob($<HTMLCanvasElement>('[data-phones="level"]'), mixer.phones.level, "#EDEDEA", true);
       $$<HTMLCanvasElement>("[data-meter]").forEach((m) => drawMeter(m, mixer.level(m.dataset.meter as Ch), PALETTES[m.dataset.meter as Ch].accent));
     }
   }

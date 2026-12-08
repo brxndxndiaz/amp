@@ -2,6 +2,13 @@
  * The mixer: per channel a 3-band EQ (with kill), one filter knob (left = low
  * pass, right = high pass), a channel fader and a level meter; then a
  * crossfader into the master. Same layout as a two-channel club mixer.
+ *
+ * Headphones, like a DJM: each channel has a CUE button that sends it to the
+ * headphones before the channel fader and crossfader, so a DJ can hear the next
+ * track before anyone else does. The PHONES MIX knob blends cue and master, LEVEL
+ * sets the volume, and MONO SPLIT puts cue in the left ear and master in the right.
+ * A phone has one output (the headphones), so `output` is the headphone mix: with
+ * nothing cued and MIX in the middle it is simply the master.
  */
 export type Ch = "a" | "b";
 
@@ -11,36 +18,71 @@ export interface ChannelState {
   fader: number;                         // 0..1
 }
 
+export interface PhonesState {
+  mix: number;    // -1 cue only .. 0 both .. +1 master only
+  level: number;  // -1 silent .. +1 loudest
+  split: boolean; // mono split: cue left, master right
+}
+
 export class Mixer {
   readonly master: GainNode;
+  /** What the phone plays: the headphone mix. */
+  readonly output: AudioNode;
   readonly state: Record<Ch, ChannelState> = {
     a: { hi: 0, mid: 0, low: 0, filter: 0, fader: 0.8 },
     b: { hi: 0, mid: 0, low: 0, filter: 0, fader: 0.8 },
   };
+  readonly cue: Record<Ch, boolean> = { a: false, b: false };
+  readonly phones: PhonesState = { mix: 0, level: 0.8, split: false };
   /** -1 all A .. +1 all B. */
   xfader = 0;
-  private nodes: Record<Ch, { low: BiquadFilterNode; mid: BiquadFilterNode; hi: BiquadFilterNode; lp: BiquadFilterNode; hp: BiquadFilterNode; fader: GainNode; x: GainNode; meter: AnalyserNode }>;
+  private nodes: Record<Ch, { low: BiquadFilterNode; mid: BiquadFilterNode; hi: BiquadFilterNode; lp: BiquadFilterNode; hp: BiquadFilterNode; pfl: GainNode; fader: GainNode; x: GainNode; meter: AnalyserNode }>;
+  private hp: { cueStereo: GainNode; masterStereo: GainNode; cueSplit: GainNode; masterSplit: GainNode; level: GainNode };
 
   constructor(readonly ctx: AudioContext, inputs: Record<Ch, AudioNode>) {
     this.master = ctx.createGain();
+    const cueBus = ctx.createGain();
     const make = (ch: Ch) => {
       const low = ctx.createBiquadFilter(); low.type = "lowshelf"; low.frequency.value = 200;
       const mid = ctx.createBiquadFilter(); mid.type = "peaking"; mid.frequency.value = 1000; mid.Q.value = 0.7;
       const hi = ctx.createBiquadFilter(); hi.type = "highshelf"; hi.frequency.value = 4000;
       const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 22000;
       const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 10;
+      const pfl = ctx.createGain(); pfl.gain.value = 0;
       const fader = ctx.createGain();
       const x = ctx.createGain();
       const meter = ctx.createAnalyser(); meter.fftSize = 1024;
-      inputs[ch].connect(low).connect(mid).connect(hi).connect(lp).connect(hp).connect(fader);
+      inputs[ch].connect(low).connect(mid).connect(hi).connect(lp).connect(hp);
+      hp.connect(pfl).connect(cueBus); // CUE: after EQ and filter, before the fader
+      hp.connect(fader);
       fader.connect(meter);
       fader.connect(x).connect(this.master);
-      return { low, mid, hi, lp, hp, fader, x, meter };
+      return { low, mid, hi, lp, hp, pfl, fader, x, meter };
     };
     this.nodes = { a: make("a"), b: make("b") };
+
+    // Headphones: stereo (cue and master blended in both ears) or mono split.
+    const level = ctx.createGain();
+    const cueStereo = ctx.createGain(), masterStereo = ctx.createGain();
+    cueBus.connect(cueStereo).connect(level);
+    this.master.connect(masterStereo).connect(level);
+    const mono = () => { const g = ctx.createGain(); g.channelCount = 1; g.channelCountMode = "explicit"; g.channelInterpretation = "speakers"; return g; };
+    const cueSplit = mono(), masterSplit = mono();
+    const merger = ctx.createChannelMerger(2);
+    cueBus.connect(cueSplit).connect(merger, 0, 0);
+    this.master.connect(masterSplit).connect(merger, 0, 1);
+    merger.connect(level);
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -3;
+    limiter.ratio.value = 12;
+    level.connect(limiter);
+    this.output = limiter;
+    this.hp = { cueStereo, masterStereo, cueSplit, masterSplit, level };
+
     this.apply("a");
     this.apply("b");
     this.applyX();
+    this.applyPhones();
   }
 
   set(ch: Ch, key: keyof ChannelState, value: number): void {
@@ -51,6 +93,22 @@ export class Mixer {
   setX(v: number): void {
     this.xfader = clamp(v, -1, 1);
     this.applyX();
+  }
+
+  /** The channel's CUE button: send it to the headphones. */
+  toggleCue(ch: Ch): void {
+    this.cue[ch] = !this.cue[ch];
+    this.nodes[ch].pfl.gain.setTargetAtTime(this.cue[ch] ? 1 : 0, this.ctx.currentTime, 0.005);
+  }
+
+  setPhones(key: "mix" | "level", v: number): void {
+    this.phones[key] = clamp(v, -1, 1);
+    this.applyPhones();
+  }
+
+  toggleSplit(): void {
+    this.phones.split = !this.phones.split;
+    this.applyPhones();
   }
 
   /** A deck is heard when its channel is up and the crossfader isn't all the way to the other side. */
@@ -93,6 +151,20 @@ export class Mixer {
   private applyX(): void {
     const t = this.ctx.currentTime;
     for (const ch of ["a", "b"] as Ch[]) this.nodes[ch].x.gain.setTargetAtTime(this.xGain(ch), t, 0.01);
+  }
+
+  private applyPhones(): void {
+    const t = this.ctx.currentTime, p = this.phones;
+    // MIX: both at full in the middle, like the CUE/MASTER knob on a DJM.
+    const q = (p.mix + 1) / 2;
+    const cue = Math.min(1, Math.cos(q * Math.PI / 2) * Math.SQRT2);
+    const master = Math.min(1, Math.sin(q * Math.PI / 2) * Math.SQRT2);
+    const h = this.hp;
+    h.cueStereo.gain.setTargetAtTime(p.split ? 0 : cue, t, 0.01);
+    h.masterStereo.gain.setTargetAtTime(p.split ? 0 : master, t, 0.01);
+    h.cueSplit.gain.setTargetAtTime(p.split ? cue : 0, t, 0.01);
+    h.masterSplit.gain.setTargetAtTime(p.split ? master : 0, t, 0.01);
+    h.level.gain.setTargetAtTime(Math.pow((p.level + 1) / 2, 2) * 1.25, t, 0.01);
   }
 }
 

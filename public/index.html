@@ -88,7 +88,7 @@ main{max-width:440px;margin:0 auto;min-height:100dvh;padding:calc(12px + env(saf
 .play.on{background:var(--deck)}.play.on svg path,.play.on svg rect{fill:var(--deckInk)}
 .jog{width:100%;aspect-ratio:1;max-width:240px;justify-self:center;align-self:center}
 .right{display:flex;flex-direction:column;gap:10px;align-items:center}
-.mini{width:52px;height:32px;border-radius:10px;border:1px solid var(--line);background:transparent;font-family:"JetBrains Mono",monospace;font-size:11px;font-weight:700}
+.mini{flex-shrink:0;width:52px;height:32px;border-radius:10px;border:1px solid var(--line);background:transparent;font-family:"JetBrains Mono",monospace;font-size:11px;font-weight:700}
 .sync{border-color:var(--b);color:var(--b)}
 .fader{position:relative;width:52px;height:140px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}
 .fader .track{position:absolute;left:24px;top:12px;bottom:12px;width:4px;border-radius:2px;background:var(--line)}
@@ -238,6 +238,56 @@ main[data-layout=landscape] canvas.knob{width:40px;height:40px}
 main[data-layout=landscape] .chan{height:auto;margin:0;flex:1;justify-content:center}
 main[data-layout=landscape] .strip .onair{writing-mode:vertical-rl;transform:rotate(180deg);align-self:center}
 main[data-layout=landscape] .xwrap{width:34%;justify-content:center;margin:0}
+
+/* ---------- jog mode, headphones, source logos ---------- */
+.btn{display:flex;align-items:center;justify-content:center;gap:10px}
+.vinyl.on{background:var(--deck);border-color:var(--deck);color:var(--deckInk)}
+.knobs{display:grid!important;grid-template-columns:1fr 1fr;gap:6px 10px}
+.pfl{display:flex;align-items:center;justify-content:center;gap:5px;width:100%;max-width:110px;height:32px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700}
+.strip.a .pfl.on{background:var(--a);border-color:var(--a);color:var(--ink)}
+.strip.b .pfl.on{background:var(--b);border-color:var(--b);color:#fff}
+.phones{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--line);border-radius:14px;padding:6px 10px}
+.phones .plabel{display:flex;align-items:center;gap:5px}
+.phones canvas.knob{width:40px;height:40px}
+.split.on{background:var(--fg);color:var(--ink);border-color:var(--fg)}
+.chan{flex:1;min-height:70px;height:auto!important}
+
+/* phone: the whole deck fits the visible screen, nothing scrolls */
+main[data-layout=phone]{height:100dvh;min-height:0;overflow:hidden;gap:8px}
+main[data-layout=phone] .overview{height:28px}
+main[data-layout=phone] .zoom{height:clamp(76px,19dvh,180px)}
+main[data-layout=phone] .body{min-height:0;gap:8px}
+main[data-layout=phone] .body .controls{container-type:size;min-height:0;align-items:stretch}
+main[data-layout=phone] .left{justify-content:flex-end}
+main[data-layout=phone] .jog{width:min(100cqw - 136px,100cqh,260px);max-width:none;align-self:center}
+main[data-layout=phone] .right{justify-content:flex-end;min-height:0}
+main[data-layout=phone] .fader{flex:1 1 auto;height:auto;min-height:56px;max-height:160px}
+@container (max-height:180px){.round{width:52px;height:52px}.left{gap:8px!important}.right{gap:6px!important}.right>.tiny{display:none}.right .mini{height:28px}.fader{min-height:44px!important}}
+main[data-layout=phone] .mixview{flex:1;min-height:0}
+main[data-layout=phone] .strips{flex:1;min-height:0}
+main[data-layout=phone] .strip{justify-content:space-between;min-height:0}
+main[data-layout=phone] .xwrap{margin-top:0}
+main[data-layout=phone] .browseview{flex:1;min-height:0}
+main[data-layout=phone] .browseview .list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+main[data-layout=phone] .browseview .grow{display:none}
+
+/* booth mixer: the phones row takes room from the channel faders */
+main[data-layout=booth] .xwrap{gap:8px}
+main[data-layout=booth] .mixview{gap:8px}
+main[data-layout=booth] .strip{min-height:0;overflow:hidden;gap:6px;padding:10px 8px}
+main[data-layout=booth] canvas.knob{width:clamp(32px,5.2vh,48px);height:clamp(32px,5.2vh,48px)}
+main[data-layout=booth] .chan{min-height:48px}
+main[data-layout=booth] .phones canvas.knob{width:clamp(30px,4.4vh,40px);height:clamp(30px,4.4vh,40px)}
+main[data-layout=booth] .phones{padding:4px 8px}
+
+/* landscape: phones row sits above the crossfader; short screens get smaller pads */
+main[data-layout=landscape] .xwrap{width:40%}
+main[data-layout=landscape] .strip .pfl{writing-mode:vertical-rl;transform:rotate(180deg);width:32px;height:auto;max-width:none;padding:8px 0;align-self:center}
+@media (max-height:350px){
+main[data-layout=landscape] .hot,main[data-layout=landscape] .loopbtn{height:26px}
+main[data-layout=landscape] .hotcues,main[data-layout=landscape] .loops{gap:4px}
+main[data-layout=landscape] .body{gap:4px 8px}
+}
 </style>
 </head>
 <body>
