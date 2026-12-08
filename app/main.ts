@@ -107,6 +107,11 @@ function unlockAudio(): void {
   ctx = new AudioContext({ latencyHint: "interactive" });
   void ctx.resume();
   keepAudioAwake();
+  // A locked screen or a hidden tab suspends audio (iOS can leave it "interrupted"): pick it up again on return.
+  const wake = () => { if (!document.hidden && ctx.state !== "running" && ctx.state !== "closed") void ctx.resume(); };
+  document.addEventListener("visibilitychange", wake);
+  addEventListener("pageshow", wake);
+  addEventListener("pointerdown", wake, true);
 }
 
 async function start(deferRoom = false): Promise<void> {
