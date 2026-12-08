@@ -36,7 +36,7 @@ const loaded: Record<Ch, Track | null> = { a: null, b: null };
 const overviews: Record<Ch, ReturnType<typeof overviewImage> | null> = { a: null, b: null };
 let cur: Ch = "a";
 let tab: "DECK" | "MIX" | "BROWSE" = "DECK";
-let jogTouch: "none" | "top" | "ring" = "none";
+const jogTouch: Record<Ch, "none" | "top" | "ring"> = { a: "none", b: "none" };
 const other = (ch: Ch): Ch => (ch === "a" ? "b" : "a");
 const deck = () => decks[cur];
 
@@ -87,78 +87,128 @@ function keepAudioAwake(): void {
 }
 
 // ---------- screen ----------
+/**
+ * Three layouts, picked from the screen size (claude/amp.md, "Responsive"):
+ * - phone: portrait phone. One deck at a time (A | B switch), DECK / MIX / BROWSE tabs.
+ * - landscape: short landscape (phone on its side). Both decks side by side under
+ *   both waveforms; the mixer is a tab because it can't fit beside them.
+ * - booth: tablet or desktop. Deck A, mixer, deck B, like a real booth; BROWSE is a tab.
+ * Every deck control exists once per deck; CSS shows what the layout needs.
+ */
+type Layout = "phone" | "landscape" | "booth";
+let layout: Layout = "phone";
+function pickLayout(): Layout {
+  const w = innerWidth, h = innerHeight;
+  if (w >= 760 && h >= 560) return "booth";
+  if (w > h && w >= 600) return "landscape";
+  return "phone";
+}
+
+function head(ch: Ch): string {
+  return `<div class="part head" data-ch="${ch}">
+    <div class="headtop"><span class="mono small deckname">DECK ${ch.toUpperCase()}</span><span class="lamp mono small" data-lamp>○ OFF AIR</span></div>
+    <div class="trackrow">
+      <div class="trackinfo"><div class="title muted" data-title>no track loaded</div><div class="mono small muted" data-times>--:--  --:--</div></div>
+      <div class="bpmbox"><div class="bpm" data-bpm>---.-</div><div class="mono small muted"><span class="fg" data-key>--</span>  <span data-pitch>0.0%</span>  ±8  <span class="later">MT</span></div></div>
+    </div>
+    <canvas class="overview" data-overview aria-label="deck ${ch.toUpperCase()} whole track; tap to move while paused"></canvas>
+  </div>`;
+}
+
+function body(ch: Ch): string {
+  return `<div class="part body" data-ch="${ch}">
+    <div class="hotcues">${"ABCD".split("").map((l, i) => `<button type="button" class="hot" data-hot="${i}">${l}</button>`).join("")}</div>
+    <div class="controls">
+      <div class="left">
+        <button type="button" class="round cue" data-cue>CUE</button>
+        <button type="button" class="round play" data-play aria-label="play or pause deck ${ch.toUpperCase()}"><svg width="26" height="22" viewBox="0 0 26 22" aria-hidden="true"><path d="M2 2 L12 11 L2 20 Z"/><rect x="16" y="2" width="3" height="18"/><rect x="21" y="2" width="3" height="18"/></svg></button>
+      </div>
+      <canvas class="jog" data-jog aria-label="deck ${ch.toUpperCase()} jog wheel: top to scratch, ring to nudge"></canvas>
+      <div class="right">
+        <button type="button" class="mini later" disabled>MT</button>
+        <button type="button" class="mini sync" data-sync>SYNC</button>
+        <div class="fader" data-tempo aria-label="deck ${ch.toUpperCase()} tempo"><span class="track"></span><span class="zero"></span><span class="knob"></span></div>
+        <span class="mono tiny muted">TEMPO</span>
+      </div>
+    </div>
+    <div class="loops"><span class="mono small muted">LOOP</span>${[1, 2, 4, 8].map((b) => `<button type="button" class="loopbtn" data-loop="${b}">${b}</button>`).join("")}</div>
+  </div>`;
+}
+
 function strip(ch: Ch): string {
   const knob = (k: keyof ChannelState, label: string) =>
     `<div class="knobwrap"><canvas class="knob" data-ch="${ch}" data-knob="${k}" aria-label="${label} ${ch.toUpperCase()}"></canvas><span class="mono tiny muted">${label}</span></div>`;
   return `<div class="strip ${ch}">
     <span class="mono small deckname">DECK ${ch.toUpperCase()}</span>
-    ${knob("hi", "HI")}${knob("mid", "MID")}${knob("low", "LOW")}${knob("filter", "FILTER")}
+    <div class="knobs">${knob("hi", "HI")}${knob("mid", "MID")}${knob("low", "LOW")}${knob("filter", "FILTER")}</div>
     <div class="chan"><canvas class="meter" data-meter="${ch}"></canvas><div class="vfader" data-chfader="${ch}" aria-label="channel ${ch.toUpperCase()}"><span class="track"></span><span class="knob2"></span></div></div>
     <span class="mono tiny onair" data-onair="${ch}">ON AIR</span>
   </div>`;
 }
 
+/** Element inside one deck's panels. */
+const inDeck = <T extends HTMLElement = HTMLElement>(ch: Ch, sel: string) => document.querySelector(`.part[data-ch="${ch}"] ${sel}`) as T;
+const allInDeck = <T extends HTMLElement = HTMLElement>(ch: Ch, sel: string) => Array.from(document.querySelectorAll(`.part[data-ch="${ch}"] ${sel}`)) as T[];
+const shown = (el: HTMLElement) => el.offsetWidth > 0;
+
 function buildScreen(): void {
   app.innerHTML = `
-<main class="deck">
-  <header class="row"><span class="logo">amp</span>
+<main class="deck" data-tab="DECK" data-cur="a">
+  <div class="top">
+    <span class="logo">amp</span>
     <div class="deckswitch" role="group" aria-label="which deck the controls drive">
       <button type="button" class="ds a on" data-deck="a">A</button><button type="button" class="ds b" data-deck="b">B</button>
     </div>
-  </header>
-  <nav class="tabs">
-    <button type="button" class="tab on" data-tab="DECK">DECK</button>
-    <button type="button" class="tab" data-tab="MIX">MIX</button>
-    <button type="button" class="tab" data-tab="BROWSE">BROWSE</button>
-    <span class="grow"></span><span class="lamp mono small" id="lamp">○ OFF AIR</span>
-  </nav>
-  <section id="deckView" class="view">
-    <div class="trackrow">
-      <div class="trackinfo"><div id="title" class="title muted">no track loaded</div><div id="times" class="mono small muted">--:--  --:--</div></div>
-      <div class="bpmbox"><div id="bpm" class="bpm">---.-</div><div class="mono small muted"><span id="key" class="fg">--</span>  <span id="pitch">0.0%</span>  ±8  <span class="later">MT</span></div></div>
-    </div>
-    <canvas id="overview" class="overview" aria-label="whole track; tap to move while paused"></canvas>
+    <nav class="tabs">
+      <button type="button" class="tab on" data-tab="DECK">DECK</button>
+      <button type="button" class="tab" data-tab="MIX">MIX</button>
+      <button type="button" class="tab" data-tab="BROWSE">BROWSE</button>
+    </nav>
+    <span class="lamp mono small" id="lamp">○ OFF AIR</span>
+  </div>
+  ${head("a")}${head("b")}
+  <section class="waves">
     <canvas id="zoom" class="zoom" aria-label="both decks, zoomed to 8 beats"></canvas>
     <div class="phase"><span class="mono small muted">PHASE</span><canvas id="phase" class="phasebar"></canvas><span id="phaseText" class="mono small muted">—</span></div>
-    <div class="hotcues">${"ABCD".split("").map((l, i) => `<button type="button" class="hot" data-hot="${i}">${l}</button>`).join("")}</div>
-    <div class="controls">
-      <div class="left">
-        <button type="button" class="round cue" id="cue">CUE</button>
-        <button type="button" class="round play" id="play" aria-label="play or pause"><svg width="26" height="22" viewBox="0 0 26 22" aria-hidden="true"><path d="M2 2 L12 11 L2 20 Z"/><rect x="16" y="2" width="3" height="18"/><rect x="21" y="2" width="3" height="18"/></svg></button>
-      </div>
-      <canvas id="jog" class="jog" aria-label="jog wheel: top to scratch, ring to nudge"></canvas>
-      <div class="right">
-        <button type="button" class="mini later" disabled>MT</button>
-        <button type="button" class="mini sync" id="sync">SYNC</button>
-        <div id="fader" class="fader" aria-label="tempo"><span class="track"></span><span class="zero"></span><span id="knob" class="knob"></span></div>
-        <span class="mono tiny muted">TEMPO</span>
-      </div>
-    </div>
-    <div class="loops"><span class="mono small muted">LOOP</span>${[1, 2, 4, 8].map((b) => `<button type="button" class="loopbtn" data-loop="${b}">${b}</button>`).join("")}</div>
   </section>
-  <section id="mixView" class="view hidden">
+  ${body("a")}${body("b")}
+  <section id="mixView" class="mixview">
     <div class="strips">${strip("a")}${strip("b")}</div>
     <div class="xwrap"><div class="row"><span class="mono small a">A</span><span class="mono tiny muted">CROSSFADER</span><span class="mono small b">B</span></div>
       <div class="xfader" id="xfader" aria-label="crossfader"><span class="track"></span><span class="zero"></span><span class="knob3"></span></div></div>
   </section>
-  <section id="browseView" class="view hidden">
-    <p class="muted small">tracks on this phone, analysed here (BPM, beat grid, key). LOAD puts one on the deck you have selected, never on one that's playing.</p>
+  <section id="browseView" class="browseview">
+    <p class="muted small" id="browseNote"></p>
     <div id="list" class="list"></div>
     <div class="grow"></div>
-    <div class="cloud"><button type="button" class="btn ghost" id="addDropbox" hidden>Dropbox</button><button type="button" class="btn ghost" id="addDrive" hidden>Google Drive</button></div>
-    <button type="button" class="btn fg" id="addFile">add a track from this phone</button>
+    <div class="adds">
+      <div class="cloud"><button type="button" class="btn ghost" id="addDropbox" hidden>Dropbox</button><button type="button" class="btn ghost" id="addDrive" hidden>Google Drive</button></div>
+      <button type="button" class="btn fg" id="addFile">add a track from this device</button>
+    </div>
     <input type="file" id="file" accept="audio/*" hidden>
   </section>
 </main>`;
 
   $$("[data-tab]").forEach((b) => press(b, () => { tab = b.dataset.tab as typeof tab; showTab(); }));
   $$("[data-deck]").forEach((b) => press(b, () => selectDeck(b.dataset.deck as Ch)));
-  hold($("#cue"), () => deck().cueDown(), () => deck().cueUp());
-  press($("#play"), () => deck().playPause());
-  press($("#sync"), sync);
-  $$("[data-hot]").forEach((b) => press(b, () => deck().hotCue(Number(b.dataset.hot))));
-  $$("[data-loop]").forEach((b) => press(b, () => deck().toggleLoop(Number(b.dataset.loop))));
-  // These two open a system window (file picker, Dropbox). Phones only allow that
+  for (const ch of ["a", "b"] as Ch[]) {
+    const d = () => decks[ch];
+    // Touching a deck makes it the one SYNC, the phase meter and LOAD refer to.
+    $$(`.part[data-ch="${ch}"]`).forEach((p) => p.addEventListener("pointerdown", () => { if (cur !== ch) selectDeck(ch); }, true));
+    hold(inDeck(ch, "[data-cue]"), () => d().cueDown(), () => d().cueUp());
+    press(inDeck(ch, "[data-play]"), () => d().playPause());
+    press(inDeck(ch, "[data-sync]"), () => sync(ch));
+    allInDeck(ch, "[data-hot]").forEach((b) => press(b, () => d().hotCue(Number(b.dataset.hot))));
+    allInDeck(ch, "[data-loop]").forEach((b) => press(b, () => d().toggleLoop(Number(b.dataset.loop))));
+    wireJog(inDeck<HTMLCanvasElement>(ch, "[data-jog]"), ch);
+    drag(inDeck(ch, "[data-tempo]"), (_x, fy) => {
+      let pct = (fy * 2 - 1) * 8; // minus at the top, plus at the bottom, like a CDJ
+      if (Math.abs(pct) < 0.15) pct = 0;
+      d().setPitch(Math.round(pct * 10) / 10);
+    });
+    wireOverview(inDeck<HTMLCanvasElement>(ch, "[data-overview]"), ch);
+  }
+  // These open a system window (file picker, Dropbox, Google). Phones only allow that
   // after a finished tap, so they act on click, not on pointerdown.
   $("#addFile").addEventListener("click", () => $<HTMLInputElement>("#file").click());
   if (dropboxAvailable()) {
@@ -176,13 +226,6 @@ function buildScreen(): void {
     if (f) void addFile(f);
     (e.target as HTMLInputElement).value = "";
   });
-  wireJog($<HTMLCanvasElement>("#jog"));
-  drag($("#fader"), (_x, fy) => {
-    let pct = (fy * 2 - 1) * 8; // minus at the top, plus at the bottom, like a CDJ
-    if (Math.abs(pct) < 0.15) pct = 0;
-    deck().setPitch(Math.round(pct * 10) / 10);
-  });
-  wireOverview($<HTMLCanvasElement>("#overview"));
   // Mixer: knobs turn with an up/down drag; faders and crossfader follow the finger.
   $$<HTMLCanvasElement>("[data-knob]").forEach((k) => wireKnob(k));
   $$("[data-chfader]").forEach((f) => drag(f, (_x, fy) => { mixer.set(f.dataset.chfader as Ch, "fader", 1 - fy); refresh(); }));
@@ -192,23 +235,37 @@ function buildScreen(): void {
     mixer.setX(v);
     refresh();
   });
-  renderList();
+  addEventListener("resize", applyLayout);
+  addEventListener("orientationchange", applyLayout);
+  applyLayout();
   selectDeck("a");
+}
+
+function applyLayout(): void {
+  const next = pickLayout();
+  const main = $("main.deck");
+  if (!main) return;
+  layout = next;
+  main.dataset.layout = layout;
+  if (layout === "booth" && tab === "MIX") tab = "DECK"; // the mixer is always out in the booth
+  $("#addFile").textContent = layout === "phone" ? "add a track from this phone" : "add a track from this device";
+  showTab();
 }
 
 function selectDeck(ch: Ch): void {
   cur = ch;
-  document.documentElement.style.setProperty("--deck", ch === "a" ? "var(--a)" : "var(--b)");
-  document.documentElement.style.setProperty("--deckInk", ch === "a" ? "var(--ink)" : "#FFFFFF");
+  $("main.deck").dataset.cur = ch;
   $$("[data-deck]").forEach((b) => b.classList.toggle("on", b.dataset.deck === ch));
+  if (tab === "BROWSE") renderList();
   refresh();
 }
 
 function showTab(): void {
+  $("main.deck").dataset.tab = tab;
   $$(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === tab));
-  $("#deckView").classList.toggle("hidden", tab !== "DECK");
-  $("#mixView").classList.toggle("hidden", tab !== "MIX");
-  $("#browseView").classList.toggle("hidden", tab !== "BROWSE");
+  $("#browseNote").textContent = layout === "phone"
+    ? "tracks on this phone, analysed here (BPM, beat grid, key). LOAD puts one on the deck you have selected, never on one that's playing."
+    : "tracks on this device, analysed here (BPM, beat grid, key). LOAD A or LOAD B puts one on that deck, never on one that's playing.";
   if (tab === "BROWSE") {
     renderList();
     if (dropboxAvailable()) void preloadDropbox().catch(() => {});
@@ -285,45 +342,46 @@ function wireKnob(c: HTMLCanvasElement): void {
 }
 
 // ---------- jog: top = vinyl scratch, ring = nudge (or search while paused) ----------
-function wireJog(c: HTMLCanvasElement): void {
+function wireJog(c: HTMLCanvasElement, ch: Ch): void {
+  const d = () => decks[ch];
   let lastAngle = 0, lastT = 0, idle = 0;
   const angleOf = (e: PointerEvent) => {
     const r = c.getBoundingClientRect();
     return Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2)));
   };
   c.addEventListener("pointerdown", (e) => {
-    if (!deck().buf) return;
+    if (!d().buf) return;
     e.preventDefault();
     capture(c, e);
     const r = c.getBoundingClientRect();
     const dist = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
-    jogTouch = dist < (r.width / 2) * 0.75 ? "top" : "ring";
+    jogTouch[ch] = dist < (r.width / 2) * 0.75 ? "top" : "ring";
     lastAngle = angleOf(e);
     lastT = performance.now();
-    if (jogTouch === "top") deck().scratchStart();
+    if (jogTouch[ch] === "top") d().scratchStart();
   });
   c.addEventListener("pointermove", (e) => {
-    if (jogTouch === "none") return;
+    if (jogTouch[ch] === "none") return;
     const a = angleOf(e), now = performance.now();
-    let d = a - lastAngle;
-    if (d > Math.PI) d -= 2 * Math.PI;
-    if (d < -Math.PI) d += 2 * Math.PI;
+    let da = a - lastAngle;
+    if (da > Math.PI) da -= 2 * Math.PI;
+    if (da < -Math.PI) da += 2 * Math.PI;
     const dt = Math.max(0.004, (now - lastT) / 1000);
     lastAngle = a; lastT = now;
-    const trackSeconds = (d / (2 * Math.PI)) * SECONDS_PER_TURN;
-    if (jogTouch === "top") deck().scratchSpeed(trackSeconds / dt);
-    else if (deck().playing) deck().setBend(((d / (2 * Math.PI)) / dt) * 0.1); // one turn a second = 10%
-    else deck().seek(deck().position() + trackSeconds);
+    const trackSeconds = (da / (2 * Math.PI)) * SECONDS_PER_TURN;
+    if (jogTouch[ch] === "top") d().scratchSpeed(trackSeconds / dt);
+    else if (d().playing) d().setBend(((da / (2 * Math.PI)) / dt) * 0.1); // one turn a second = 10%
+    else d().seek(d().position() + trackSeconds);
     clearTimeout(idle);
     idle = window.setTimeout(() => {
-      if (jogTouch === "top") deck().scratchSpeed(0); // finger resting: the record stops
-      if (jogTouch === "ring") deck().setBend(0);
+      if (jogTouch[ch] === "top") d().scratchSpeed(0); // finger resting: the record stops
+      if (jogTouch[ch] === "ring") d().setBend(0);
     }, 40);
   });
   const release = () => {
-    if (jogTouch === "top") deck().scratchEnd();
-    if (jogTouch === "ring") deck().setBend(0);
-    jogTouch = "none";
+    if (jogTouch[ch] === "top") d().scratchEnd();
+    if (jogTouch[ch] === "ring") d().setBend(0);
+    jogTouch[ch] = "none";
     clearTimeout(idle);
   };
   c.addEventListener("pointerup", release);
@@ -331,13 +389,14 @@ function wireJog(c: HTMLCanvasElement): void {
   c.addEventListener("lostpointercapture", release);
 }
 
-function wireOverview(c: HTMLCanvasElement): void {
+function wireOverview(c: HTMLCanvasElement, ch: Ch): void {
+  const d = () => decks[ch];
   const go = (e: PointerEvent) => {
     const r = c.getBoundingClientRect();
-    deck().seek(((e.clientX - r.left) / r.width) * deck().duration);
+    d().seek(((e.clientX - r.left) / r.width) * d().duration);
   };
   c.addEventListener("pointerdown", (e) => {
-    if (deck().playing) return;
+    if (d().playing) return;
     e.preventDefault();
     capture(c, e);
     go(e);
@@ -367,8 +426,8 @@ function phaseMs(): number | null {
 }
 
 /** Match this deck's tempo to the other deck, then line its beat up with theirs. */
-function sync(): void {
-  const me = deck(), them = decks[other(cur)];
+function sync(ch: Ch = cur): void {
+  const me = decks[ch], them = decks[other(ch)];
   if (!me.grid || !them.grid || !them.buf) return;
   const target = them.grid.bpm * (1 + them.pitch / 100);
   const pct = (target / me.grid.bpm - 1) * 100;
@@ -440,30 +499,32 @@ async function analyseTrack(t: Track): Promise<void> {
   refresh();
 }
 
-async function loadTrack(t: Track): Promise<void> {
-  const ch = cur;
+async function loadTrack(t: Track, ch: Ch): Promise<void> {
   if (decks[ch].playing) return; // never on a deck that's playing
   const buf = await ensureBuffer(t);
   loaded[ch] = t;
   overviews[ch] = null;
   decks[ch].load(buf, t.analysis?.grid ?? null);
-  tab = "DECK";
-  showTab();
+  if (layout === "phone") { tab = "DECK"; showTab(); }
+  else refresh(); // wider screens stay in BROWSE: the waveforms above show it landed
 }
 
 function renderList(): void {
   const list = document.querySelector("#list");
   if (!list) return;
+  // Phone: LOAD goes to the selected deck. Wider screens show both decks, so both buttons.
+  const targets: Ch[] = layout === "phone" ? [cur] : ["a", "b"];
   list.innerHTML = library.map((t) => {
     const a = t.analysis;
     const meta = a ? `${a.grid ? a.grid.bpm.toFixed(2) : "no beat"} · ${a.key.code} · ${clock(t.buffer!.duration)}${a.grid?.unsure ? " · check grid" : ""}` : t.status || t.source;
     const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] === t);
     const tag = on.map((ch) => `<span class="mono small ${ch}">ON ${ch.toUpperCase()}</span>`).join(" ");
-    const action = loaded[cur] === t ? "" : `<button type="button" class="load" data-load="${t.id}" ${decks?.[cur].playing ? "disabled" : ""}>LOAD ${cur.toUpperCase()}</button>`;
-    return `<div class="item"><div class="meta"><div class="name">${escapeHtml(t.name)}</div><div class="mono small muted">${escapeHtml(meta)}</div></div>${tag}${action}</div>`;
+    const actions = targets.filter((ch) => loaded[ch] !== t).map((ch) =>
+      `<button type="button" class="load ${ch}" data-load="${t.id}" data-to="${ch}" ${decks?.[ch].playing ? "disabled" : ""}>LOAD ${ch.toUpperCase()}</button>`).join("");
+    return `<div class="item"><div class="meta"><div class="name">${escapeHtml(t.name)}</div><div class="mono small muted">${escapeHtml(meta)}</div></div>${tag}${actions}</div>`;
   }).join("");
   list.querySelectorAll<HTMLButtonElement>("[data-load]").forEach((b) =>
-    press(b, () => void loadTrack(library.find((t) => t.id === b.dataset.load)!))
+    press(b, () => void loadTrack(library.find((t) => t.id === b.dataset.load)!, b.dataset.to as Ch))
   );
 }
 
@@ -473,20 +534,27 @@ function escapeHtml(s: string): string {
 
 // ---------- text and states on change; canvases every frame ----------
 function refresh(): void {
-  if (!decks || !document.querySelector("#title")) return;
-  const d = deck(), t = loaded[cur], a = t?.analysis;
-  $("#title").textContent = t ? t.name : "no track loaded";
-  $("#title").classList.toggle("muted", !t);
-  $("#bpm").textContent = d.grid ? (d.grid.bpm * (1 + d.pitch / 100)).toFixed(1) : "---.-";
-  $("#key").textContent = a ? a.key.code : "--";
-  $("#pitch").textContent = `${d.pitch > 0 ? "+" : ""}${d.pitch.toFixed(1)}%`;
-  $("#play").classList.toggle("on", d.playing);
-  $$("[data-hot]").forEach((b) => b.classList.toggle("set", d.hotCues[Number(b.dataset.hot)] !== null));
-  $$("[data-loop]").forEach((b) => b.classList.toggle("on", d.loop?.beats === Number(b.dataset.loop)));
-  const knob = $("#knob");
-  knob.style.top = `${12 + ((d.pitch / 8 + 1) / 2) * (knob.parentElement!.clientHeight - 24) - 11}px`;
+  if (!decks || !document.querySelector("main.deck")) return;
+  for (const ch of ["a", "b"] as Ch[]) {
+    const d = decks[ch], t = loaded[ch], a = t?.analysis;
+    const title = inDeck(ch, "[data-title]");
+    title.textContent = t ? t.name : "no track loaded";
+    title.classList.toggle("muted", !t);
+    inDeck(ch, "[data-bpm]").textContent = d.grid ? (d.grid.bpm * (1 + d.pitch / 100)).toFixed(1) : "---.-";
+    inDeck(ch, "[data-key]").textContent = a ? a.key.code : "--";
+    inDeck(ch, "[data-pitch]").textContent = `${d.pitch > 0 ? "+" : ""}${d.pitch.toFixed(1)}%`;
+    inDeck(ch, "[data-play]").classList.toggle("on", d.playing);
+    allInDeck(ch, "[data-hot]").forEach((b) => b.classList.toggle("set", d.hotCues[Number(b.dataset.hot)] !== null));
+    allInDeck(ch, "[data-loop]").forEach((b) => b.classList.toggle("on", d.loop?.beats === Number(b.dataset.loop)));
+    const fader = inDeck(ch, "[data-tempo]"), knob = fader.querySelector<HTMLElement>(".knob")!;
+    knob.style.top = `${12 + ((d.pitch / 8 + 1) / 2) * (fader.clientHeight - 24) - 11}px`;
+    const air = mixer.onAir(ch) && d.playing;
+    const lamp = inDeck(ch, "[data-lamp]");
+    lamp.textContent = air ? "● ON AIR" : "○ OFF AIR";
+    lamp.classList.toggle("on", air);
+  }
   const lamp = $("#lamp");
-  const air = mixer.onAir(cur) && d.playing;
+  const air = mixer.onAir(cur) && deck().playing;
   lamp.textContent = air ? "● ON AIR" : "○ OFF AIR";
   lamp.classList.toggle("on", air);
   $$("[data-deck]").forEach((b) => b.classList.toggle("playing", decks[b.dataset.deck as Ch].playing));
@@ -501,34 +569,49 @@ function refresh(): void {
   if (tab === "BROWSE") renderList();
 }
 
+let lastSize = "";
 function frame(): void {
-  if (decks && tab === "DECK") {
-    const d = deck();
-    const ov = $<HTMLCanvasElement>("#overview");
-    const a = loaded[cur]?.analysis ?? null;
-    if (a && !overviews[cur] && d.duration) {
-      const dpr = Math.min(3, window.devicePixelRatio || 1);
-      overviews[cur] = overviewImage(a, d.duration, Math.round(ov.clientWidth * dpr), Math.round(ov.clientHeight * dpr), PALETTES[cur]);
+  if (decks) {
+    // After a rotation or resize, fader knobs need placing again.
+    const size = `${innerWidth}x${innerHeight}:${layout}:${tab}`;
+    if (size !== lastSize) { lastSize = size; refresh(); }
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    for (const ch of ["a", "b"] as Ch[]) {
+      const d = decks[ch];
+      const ov = inDeck<HTMLCanvasElement>(ch, "[data-overview]");
+      if (!shown(ov)) continue;
+      const a = loaded[ch]?.analysis ?? null;
+      const w = Math.round(ov.clientWidth * dpr);
+      if (a && d.duration && (!overviews[ch] || Math.abs(overviews[ch]!.dim.width - w) > w * 0.2)) {
+        overviews[ch] = overviewImage(a, d.duration, w, Math.round(ov.clientHeight * dpr), PALETTES[ch]);
+      }
+      drawOverview(ov, d, overviews[ch], PALETTES[ch].accent);
+      const pos = d.position();
+      inDeck(ch, "[data-times]").textContent = d.buf ? `${clock(pos)}  -${clock(Math.max(0, d.duration - pos))}` : "--:--  --:--";
+      const jog = inDeck<HTMLCanvasElement>(ch, "[data-jog]");
+      if (shown(jog)) drawJog(jog, d, jogTouch[ch], PALETTES[ch].accent);
     }
-    drawOverview(ov, d, overviews[cur], PALETTES[cur].accent);
-    const o = other(cur);
-    drawZoom($<HTMLCanvasElement>("#zoom"), [
-      { deck: d, analysis: a, palette: PALETTES[cur], label: `${cur.toUpperCase()}`, status: (loaded[cur]?.status ?? "").toUpperCase(), weight: 0.56 },
-      { deck: decks[o], analysis: loaded[o]?.analysis ?? null, palette: PALETTES[o], label: `${o.toUpperCase()}${decks[o].grid ? " · " + (decks[o].grid!.bpm * (1 + decks[o].pitch / 100)).toFixed(1) : ""}`, status: (loaded[o]?.status ?? "").toUpperCase(), weight: 0.44 },
-    ]);
-    drawJog($<HTMLCanvasElement>("#jog"), d, jogTouch, PALETTES[cur].accent);
-    const pos = d.position();
-    $("#times").textContent = d.buf ? `${clock(pos)}  -${clock(Math.max(0, d.duration - pos))}` : "--:--  --:--";
-    drawPhase();
-  }
-  if (decks && tab === "MIX") {
-    $$<HTMLCanvasElement>("[data-knob]").forEach((k) => drawKnob(k, mixer.state[k.dataset.ch as Ch][k.dataset.knob as keyof ChannelState], PALETTES[k.dataset.ch as Ch].accent));
-    $$<HTMLCanvasElement>("[data-meter]").forEach((m) => drawMeter(m, mixer.level(m.dataset.meter as Ch), PALETTES[m.dataset.meter as Ch].accent));
+    const zoom = $<HTMLCanvasElement>("#zoom");
+    if (shown(zoom)) {
+      const lane = (ch: Ch, weight: number) => ({
+        deck: decks[ch], analysis: loaded[ch]?.analysis ?? null, palette: PALETTES[ch],
+        label: `${ch.toUpperCase()}${layout === "phone" && ch !== cur && decks[ch].grid ? " · " + (decks[ch].grid!.bpm * (1 + decks[ch].pitch / 100)).toFixed(1) : ""}`,
+        status: (loaded[ch]?.status ?? "").toUpperCase(), weight,
+      });
+      // Phone: the deck you drive on top. Wider: A over B, like rekordbox.
+      drawZoom(zoom, layout === "phone" ? [lane(cur, 0.56), lane(other(cur), 0.44)] : [lane("a", 0.5), lane("b", 0.5)]);
+      drawPhase();
+    }
+    const mix = $("#mixView");
+    if (shown(mix)) {
+      $$<HTMLCanvasElement>("[data-knob]").forEach((k) => drawKnob(k, mixer.state[k.dataset.ch as Ch][k.dataset.knob as keyof ChannelState], PALETTES[k.dataset.ch as Ch].accent));
+      $$<HTMLCanvasElement>("[data-meter]").forEach((m) => drawMeter(m, mixer.level(m.dataset.meter as Ch), PALETTES[m.dataset.meter as Ch].accent));
+    }
   }
   requestAnimationFrame(frame);
 }
 
-/** The phase meter: this deck's mark in the middle, the other deck's mark offset by how far its beat is off. */
+/** The phase meter: the selected deck's mark in the middle, the other deck's mark offset by how far its beat is off. */
 function drawPhase(): void {
   const c = $<HTMLCanvasElement>("#phase");
   const dpr = Math.min(3, window.devicePixelRatio || 1);
@@ -542,7 +625,7 @@ function drawPhase(): void {
   const ms = phaseMs();
   const txt = $("#phaseText");
   const o = other(cur);
-  if (ms === null) { txt.textContent = "—"; return; }
+  if (ms === null) { txt.textContent = "—"; txt.style.color = ""; return; }
   // Full width = half a beat either way; markers 4 px wide.
   const beatMs = beatPhase(deck())!.beatSec * 1000;
   const x = w / 2 + (ms / (beatMs / 2)) * (w / 2);

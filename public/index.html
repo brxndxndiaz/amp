@@ -51,7 +51,7 @@ svg{pointer-events:none;-webkit-user-drag:none}
 button{font:inherit;color:inherit;-webkit-appearance:none;appearance:none;cursor:pointer}
 button:disabled{cursor:default}
 button:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
-main{max-width:440px;margin:0 auto;min-height:100dvh;padding:calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+main{max-width:440px;margin:0 auto;min-height:100dvh;padding:calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));display:flex;flex-direction:column;gap:10px}
 .hidden{display:none!important}
 .muted{color:var(--muted)}.fg{color:var(--fg)}.a{color:var(--a)}.b{color:var(--b)}
 .mono{font-family:'JetBrains Mono',monospace}.small{font-size:11px}.tiny{font-size:10px}
@@ -80,7 +80,7 @@ main{max-width:440px;margin:0 auto;min-height:100dvh;padding:calc(12px + env(saf
 .hotcues{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .hot{height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--muted);font-family:'JetBrains Mono',monospace;font-size:13px}
 .hot.set{border:0;background:#2A2312;color:#F2B544;font-weight:700}
-.controls{flex:1;display:grid;grid-template-columns:64px minmax(0,1fr) 52px;gap:10px;align-items:end;min-height:250px}
+.body .controls{flex:1;display:grid;grid-template-columns:64px minmax(0,1fr) 52px;gap:10px;align-items:end;min-height:250px}
 .left{display:flex;flex-direction:column;gap:14px;align-items:center}
 .round{width:64px;height:64px;border-radius:32px;font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
 .cue{border:2px solid var(--deck);background:transparent;color:var(--deck)}.cue.held{background:var(--deck);color:var(--deckInk)}
@@ -124,7 +124,120 @@ canvas.meter{width:8px;height:100%}
 .xfader .track{position:absolute;left:14px;right:14px;top:22px;height:4px;border-radius:2px;background:var(--line)}
 .xfader .zero{position:absolute;left:calc(50% - 1px);top:12px;bottom:12px;width:2px;background:var(--muted)}
 .xfader .knob3{position:absolute;top:9px;width:26px;height:30px;border-radius:6px;background:var(--fg)}
-.cloud{display:grid;grid-template-columns:1fr 1fr;gap:10px}.cloud:has(button:not([hidden]))+.btn{margin-top:0}.cloud .btn[hidden]{display:none}
+.cloud{display:grid;grid-template-columns:1fr 1fr;gap:10px}.cloud .btn[hidden]{display:none}.cloud:not(:has(button:not([hidden]))){display:none}
+
+/* ---------- layouts (main.ts pickLayout): phone, landscape, booth ---------- */
+.part[data-ch=a]{--deck:var(--a);--deckInk:var(--ink)}
+.part[data-ch=b]{--deck:var(--b);--deckInk:#FFFFFF}
+main[data-cur=b] .top{--deck:var(--b);--deckInk:#FFFFFF}
+.part,.waves,.mixview,.browseview{display:flex;flex-direction:column;gap:10px;min-width:0}
+.body{flex:1}
+.top{display:flex;flex-direction:column;gap:10px}
+.top .tabs{order:1}
+.headtop{display:none;justify-content:space-between;align-items:center}
+.headtop .deckname{font-weight:700;color:var(--deck)}
+.adds{display:flex;flex-direction:column;gap:10px}
+.load.b{background:var(--b);color:#fff}
+.load+.load{margin-left:6px}
+.knobs{display:flex;flex-direction:column;align-items:center;gap:8px}
+
+/* phone: one deck at a time, tabs */
+main[data-layout=phone] .top{display:grid;grid-template-columns:1fr auto;grid-template-areas:"logo switch" "tabs lamp";align-items:center}
+main[data-layout=phone] .top .logo{grid-area:logo}
+main[data-layout=phone] .top .deckswitch{grid-area:switch;position:static}
+main[data-layout=phone] .top .tabs{grid-area:tabs}
+main[data-layout=phone] #lamp{grid-area:lamp}
+main[data-layout=phone][data-cur=a] .part[data-ch=b],main[data-layout=phone][data-cur=b] .part[data-ch=a]{display:none}
+main[data-layout=phone]:not([data-tab=DECK]) :is(.part,.waves){display:none}
+main:not([data-tab=MIX]) .mixview{display:none}
+main:not([data-tab=BROWSE]) .browseview{display:none}
+
+/* landscape and booth: both decks visible, no A | B switch */
+main:is([data-layout=landscape],[data-layout=booth]){max-width:1500px;height:100dvh;min-height:0;display:grid;gap:10px 16px;overflow:hidden}
+main:is([data-layout=landscape],[data-layout=booth]) .top{flex-direction:row;align-items:center;gap:16px;grid-area:top}
+main:is([data-layout=landscape],[data-layout=booth]) .deckswitch,
+main:is([data-layout=landscape],[data-layout=booth]) #lamp{display:none}
+main:is([data-layout=landscape],[data-layout=booth]) .headtop{display:flex}
+main:is([data-layout=landscape],[data-layout=booth]) .head[data-ch=a]{grid-area:heada}
+main:is([data-layout=landscape],[data-layout=booth]) .head[data-ch=b]{grid-area:headb}
+main:is([data-layout=landscape],[data-layout=booth]) .body[data-ch=a]{grid-area:bodya}
+main:is([data-layout=landscape],[data-layout=booth]) .body[data-ch=b]{grid-area:bodyb}
+main:is([data-layout=landscape],[data-layout=booth]) .waves{grid-area:waves}
+main:is([data-layout=landscape],[data-layout=booth]) .browseview{grid-area:browse;overflow-y:auto;overscroll-behavior:contain}
+main:is([data-layout=landscape],[data-layout=booth]) .body .controls{min-height:0}
+main:is([data-layout=landscape],[data-layout=booth]) .adds{flex-direction:row}
+main:is([data-layout=landscape],[data-layout=booth]) .adds .cloud{flex:2}
+main:is([data-layout=landscape],[data-layout=booth]) .adds>.btn{flex:1}
+main[data-tab=BROWSE]:is([data-layout=landscape],[data-layout=booth]) :is(.part,.mixview){display:none!important}
+
+/* booth: deck A | mixer | deck B, both waveforms across the top */
+main[data-layout=booth]{grid-template-columns:minmax(0,1fr) minmax(250px,300px) minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr);
+  grid-template-areas:"top top top" "waves waves waves" "heada mix headb" "bodya mix bodyb";padding-top:calc(14px + env(safe-area-inset-top))}
+main[data-layout=booth] .mixview{display:flex!important;grid-area:mix;min-height:0;justify-content:space-between}
+main[data-layout=booth] .strips{flex:1;min-height:0}
+main[data-layout=booth] .strip{justify-content:space-between}
+main[data-layout=booth] .knobs{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px}
+main[data-layout=booth] .top .tab[data-tab=MIX]{display:none}
+main[data-layout=booth] .zoom{height:clamp(130px,21vh,260px)}
+main[data-layout=booth] .body .controls{container-type:size;align-items:stretch}
+main[data-layout=booth] .left{justify-content:flex-end}
+main[data-layout=booth] .jog{width:min(100cqw - 146px,100cqh,360px);max-width:none}
+main[data-layout=booth] .right{justify-content:flex-end;min-height:0}
+main[data-layout=booth] .fader{flex:1 1 auto;height:auto;min-height:72px;max-height:240px}
+main[data-layout=booth] .chan{height:auto;flex:1;min-height:120px;max-height:300px;margin-top:0}
+main[data-layout=booth] .browseview{grid-area:3/1/5/4}
+/* upright tablet: deck columns are narrow, so CUE and PLAY sit under the jog */
+@media (orientation:portrait){
+main[data-layout=booth] .body .controls{grid-template-columns:minmax(0,1fr) 52px;grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"jog right" "left right"}
+main[data-layout=booth] .left{grid-area:left;flex-direction:row;justify-content:space-around;width:100%}
+main[data-layout=booth] .jog{grid-area:jog;width:min(100cqw - 62px,100cqh - 84px,360px)}
+main[data-layout=booth] .right{grid-area:right}
+}
+main[data-layout=booth][data-tab=BROWSE] .waves{grid-area:waves}
+
+/* landscape (phone on its side): decks side by side, mixer as a tab, everything sized by height */
+main[data-layout=landscape]{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr);
+  grid-template-areas:"top top" "waves waves" "heada headb" "bodya bodyb";gap:6px 16px;padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+main[data-layout=landscape] .browseview{grid-area:3/1/5/3}
+main[data-layout=landscape][data-tab=MIX] .part{display:none}
+main[data-layout=landscape] .mixview{grid-area:3/1/5/3;flex-direction:row;align-items:stretch;gap:16px}
+main[data-layout=landscape] .top .tab{height:28px}
+main[data-layout=landscape] .logo{font-size:17px}
+main[data-layout=landscape] .part{gap:4px}
+main[data-layout=landscape] .headtop{display:none}
+main[data-layout=landscape] .title{font-size:14px}
+main[data-layout=landscape] .bpm{font-size:20px}
+main[data-layout=landscape] .trackinfo [data-times]{font-size:10px}
+main[data-layout=landscape] .head .trackrow{align-items:center}
+main[data-layout=landscape] .head{border-top:2px solid var(--deck);padding-top:4px}
+main[data-layout=landscape] .overview{height:18px}
+main[data-layout=landscape] .zoom{height:clamp(56px,20vh,110px)}
+main[data-layout=landscape] .waves{gap:4px}
+main[data-layout=landscape] .phasebar{height:10px}
+/* hot cues and loops move beside the jog: cue/play | jog | pads | tempo */
+main[data-layout=landscape] .body{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(64px,88px) auto;grid-template-rows:1fr 1fr;
+  grid-template-areas:"left jog hot right" "left jog loop right";gap:6px 8px;align-items:center}
+main[data-layout=landscape] .body .controls{display:contents}
+main[data-layout=landscape] .left{grid-area:left;gap:10px}
+main[data-layout=landscape] .jog{grid-area:jog;width:auto;height:100%;max-height:calc(100dvh - 200px);min-height:96px;max-width:100%}
+main[data-layout=landscape] .right{grid-area:right;gap:6px}
+main[data-layout=landscape] .right .later{display:none}
+main[data-layout=landscape] .hotcues{grid-area:hot;grid-template-columns:1fr 1fr;gap:6px;align-self:end}
+main[data-layout=landscape] .loops{grid-area:loop;grid-template-columns:1fr 1fr;gap:6px;align-self:start}
+main[data-layout=landscape] .loops>span{display:none}
+main[data-layout=landscape] .hot,main[data-layout=landscape] .loopbtn{height:30px;font-size:11px}
+main[data-layout=landscape] .round{width:52px;height:52px}
+main[data-layout=landscape] .mini{width:46px;height:28px}
+main[data-layout=landscape] .fader{width:46px;height:calc(100dvh - 270px);min-height:80px;max-height:150px}
+main[data-layout=landscape] .fader .track{left:21px}
+main[data-layout=landscape] .strips{flex:1;gap:12px}
+main[data-layout=landscape] .strip{flex-direction:row;align-items:stretch;padding:8px 10px;border-radius:14px}
+main[data-layout=landscape] .strip .deckname{writing-mode:vertical-rl;transform:rotate(180deg);align-self:center}
+main[data-layout=landscape] .knobs{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;align-content:center}
+main[data-layout=landscape] canvas.knob{width:40px;height:40px}
+main[data-layout=landscape] .chan{height:auto;margin:0;flex:1;justify-content:center}
+main[data-layout=landscape] .strip .onair{writing-mode:vertical-rl;transform:rotate(180deg);align-self:center}
+main[data-layout=landscape] .xwrap{width:34%;justify-content:center;margin:0}
 </style>
 </head>
 <body>
