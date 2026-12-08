@@ -57,6 +57,8 @@ export class Deck {
   /** PLAY pressed during a preview: keep playing when CUE is let go. */
   private previewKept = false;
   private scratching = false;
+  /** The motion before the last anchor: start time, position there, speed. */
+  private prev: { pos: number; at: number; speed: number } | null = null;
   /** Following another phone and catching up: the speed it really plays at. */
   private slewBase: number | null = null;
   private wasPlaying = false;
@@ -101,12 +103,13 @@ export class Deck {
     const loopChanged = (this.loop?.start ?? -1) !== (f.loop?.start ?? -1) || (this.loop?.end ?? -1) !== (f.loop?.end ?? -1);
     this.loop = f.loop ? { ...f.loop } : null;
     this.playing = f.playing;
+    // f.pos is where the deck should be heard now; scheduling runs `lead` ahead of that.
     const pos = Math.max(0, Math.min(this.duration, f.pos));
+    const ahead = pos - this.heardPosition(); // positive: this phone is behind
     const now = this.position();
-    const ahead = pos - now; // positive: this phone is behind
     const base = this.slewBase ?? this.speed;
     if (loopChanged || Math.abs(base - f.speed) > 1e-4 || Math.abs(ahead) > 0.02 || (f.speed !== 0 && !this.src)) {
-      this.run(pos, f.speed);
+      this.run(Math.max(0, Math.min(this.duration, pos + this.lead() * f.speed)), f.speed);
     } else if (f.speed > 0 && this.src && !this.srcReversed && Math.abs(ahead) > 0.003) {
       const nudged = f.speed * (1 + Math.max(-0.01, Math.min(0.01, ahead)));
       this.anchor(now, nudged);
@@ -151,9 +154,43 @@ export class Deck {
     this.onChange();
   }
 
-  /** Where the deck is now, in seconds of track. */
+  /**
+   * The audio time being heard right now, mapped exactly to this page's clock
+   * (getOutputTimestamp pairs the two). currentTime moves in coarse steps and
+   * runs ahead of the speaker by the output latency; this is neither, so two
+   * phones that compare decks by it agree to the millisecond on what is heard.
+   */
+  heardTime(): number {
+    const ts = typeof this.ctx.getOutputTimestamp === "function" ? this.ctx.getOutputTimestamp() : null;
+    if (ts && (ts.contextTime ?? 0) > 0 && (ts.performanceTime ?? 0) > 0) {
+      const t = ts.contextTime! + (performance.now() - ts.performanceTime!) / 1000;
+      // Never ahead of what is scheduled, never stale by more than half a second.
+      if (t <= this.ctx.currentTime + 0.01 && t > this.ctx.currentTime - 0.5) return t;
+    }
+    return this.ctx.currentTime - (this.ctx.outputLatency || 0);
+  }
+
+  /** Where the deck is as heard now: what a room publishes and follows. */
+  heardPosition(): number {
+    return this.positionAt(this.heardTime());
+  }
+
+  /** How far scheduling runs ahead of hearing, in seconds of audio time. */
+  lead(): number {
+    return Math.max(0, this.ctx.currentTime - this.heardTime());
+  }
+
+  /** Where the deck is now, in seconds of track (at the audio clock, what is being scheduled). */
   position(): number {
-    let pos = this.anchorPos + (this.ctx.currentTime - this.anchorAt) * this.speed;
+    return this.positionAt(this.ctx.currentTime);
+  }
+
+  private positionAt(t: number): number {
+    // Heard time lags scheduling: just after a change, what is heard is still the motion before it.
+    if (t < this.anchorAt && this.prev && t >= this.prev.at) {
+      return Math.max(0, Math.min(this.duration, this.prev.pos + (t - this.prev.at) * this.prev.speed));
+    }
+    let pos = this.anchorPos + (t - this.anchorAt) * this.speed;
     if (this.loop && this.speed > 0 && pos >= this.loop.end) {
       const len = this.loop.end - this.loop.start;
       pos = this.loop.start + ((pos - this.loop.start) % len);
@@ -344,6 +381,8 @@ export class Deck {
   }
 
   private anchor(pos: number, speed: number): void {
+    // The motion until now, in case something asks where the deck was heard a moment ago.
+    this.prev = { pos: this.anchorPos, at: this.anchorAt, speed: this.speed };
     this.anchorPos = pos;
     this.anchorAt = this.ctx.currentTime;
     this.speed = speed;

@@ -257,7 +257,7 @@ export class RoomSession {
     return {
       deck: ch,
       at: Math.round(serverNow()),
-      pos: Math.round(d.position() * 10000) / 10000,
+      pos: Math.round(d.heardPosition() * 10000) / 10000,
       speed: Math.round(d.motion * 100000) / 100000,
       playing: d.playing,
       pitch: d.pitch,
