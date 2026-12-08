@@ -1,0 +1,341 @@
+/**
+ * One deck: a decoded track played through Web Audio, with the controls of a
+ * CDJ. Playback is an AudioBufferSourceNode started at an offset; every change
+ * of position or direction starts a fresh one, with a 4 ms fade so nothing
+ * clicks. Loops use the node's own loopStart/loopEnd, so they are sample
+ * accurate. Scratching backwards plays a reversed copy of the track.
+ *
+ * Position is tracked from an anchor: the track position `anchorPos` at audio
+ * time `anchorAt`, moving at `speed` seconds of track per second (negative
+ * when going backwards, 0 when held still).
+ */
+
+export interface Grid {
+  bpm: number;
+  /** Time of the first beat, seconds. */
+  first: number;
+  /** Which beat index (0..3, counted from `first`) is the "1" of a bar. */
+  downbeat: number;
+}
+
+export interface Loop {
+  start: number;
+  end: number;
+  beats: number;
+}
+
+const FADE = 0.004;
+/** Seconds of track per platter turn: a record at 33 1/3 rpm. */
+export const SECONDS_PER_TURN = 1.8;
+
+export class Deck {
+  readonly out: GainNode;
+  buf: AudioBuffer | null = null;
+  private rev: AudioBuffer | null = null;
+  grid: Grid | null = null;
+
+  private src: AudioBufferSourceNode | null = null;
+  private srcGain: GainNode | null = null;
+  private srcReversed = false;
+  private anchorAt = 0;
+  private anchorPos = 0;
+  private speed = 0;
+
+  playing = false;
+  /** Tempo fader, percent. */
+  pitch = 0;
+  /** Jog bend, as a fraction of the speed (0.1 = 10% faster for now). */
+  private bend = 0;
+  cue = 0;
+  hotCues: (number | null)[] = [null, null, null, null];
+  loop: Loop | null = null;
+
+  /** CUE held while paused at the cue point: plays until let go. */
+  private previewing = false;
+  /** PLAY pressed during a preview: keep playing when CUE is let go. */
+  private previewKept = false;
+  private scratching = false;
+  private wasPlaying = false;
+
+  onChange: () => void = () => {};
+
+  constructor(readonly ctx: AudioContext) {
+    this.out = ctx.createGain();
+  }
+
+  get duration(): number {
+    return this.buf?.duration ?? 0;
+  }
+
+  /** Speed the fader and jog ask for, 1 = original tempo. */
+  get rate(): number {
+    return (1 + this.pitch / 100) * (1 + this.bend);
+  }
+
+  get beatLength(): number {
+    return this.grid ? 60 / this.grid.bpm : 0;
+  }
+
+  load(buffer: AudioBuffer, grid: Grid | null): void {
+    this.stopSource();
+    this.buf = buffer;
+    this.rev = reversed(this.ctx, buffer);
+    this.grid = grid;
+    this.playing = false;
+    this.previewing = false;
+    this.loop = null;
+    this.hotCues = [null, null, null, null];
+    this.cue = grid ? grid.first : 0;
+    this.anchor(this.cue, 0);
+    this.onChange();
+  }
+
+  setGrid(grid: Grid | null): void {
+    this.grid = grid;
+    if (grid && this.cue === 0 && !this.playing) {
+      this.cue = grid.first;
+      this.anchor(this.cue, 0);
+    }
+    this.onChange();
+  }
+
+  /** Where the deck is now, in seconds of track. */
+  position(): number {
+    let pos = this.anchorPos + (this.ctx.currentTime - this.anchorAt) * this.speed;
+    if (this.loop && this.speed > 0 && pos >= this.loop.end) {
+      const len = this.loop.end - this.loop.start;
+      pos = this.loop.start + ((pos - this.loop.start) % len);
+    }
+    return Math.max(0, Math.min(this.duration, pos));
+  }
+
+  // ---------- transport ----------
+
+  playPause(): void {
+    if (!this.buf) return;
+    if (this.previewing) {
+      // CDJ: PLAY during a CUE preview keeps it playing after CUE is let go.
+      this.previewKept = true;
+      this.playing = true;
+      this.onChange();
+      return;
+    }
+    this.playing = !this.playing;
+    this.run(this.position(), this.playing ? this.rate : 0);
+    this.onChange();
+  }
+
+  cueDown(): void {
+    if (!this.buf) return;
+    const pos = this.position();
+    if (this.playing) {
+      // Back to the cue point and stop.
+      this.playing = false;
+      this.run(this.cue, 0);
+    } else if (Math.abs(pos - this.cue) < 0.02) {
+      // Paused on the cue point: play for as long as CUE is held.
+      this.previewing = true;
+      this.previewKept = false;
+      this.run(this.cue, this.rate);
+    } else {
+      // Paused anywhere else: this is the new cue point.
+      this.cue = this.snap(pos);
+      this.run(this.cue, 0);
+    }
+    this.onChange();
+  }
+
+  cueUp(): void {
+    if (!this.previewing) return;
+    this.previewing = false;
+    if (!this.previewKept) {
+      this.playing = false;
+      this.run(this.cue, 0);
+    }
+    this.onChange();
+  }
+
+  hotCue(i: number): void {
+    if (!this.buf) return;
+    const at = this.hotCues[i];
+    if (at === null) {
+      this.hotCues[i] = this.snap(this.position());
+    } else {
+      this.run(at, this.playing ? this.rate : 0);
+    }
+    this.onChange();
+  }
+
+  /** Move to `pos` and carry on as before (playing or not): sync uses this. */
+  jump(pos: number): void {
+    if (!this.buf) return;
+    this.run(Math.max(0, Math.min(this.duration, pos)), this.playing ? this.rate : 0);
+    this.onChange();
+  }
+
+  /** Move while paused, as with needle search on the waveform strip. */
+  seek(pos: number): void {
+    if (!this.buf || this.playing) return;
+    this.run(Math.max(0, Math.min(this.duration, pos)), 0);
+    this.onChange();
+  }
+
+  setPitch(percent: number): void {
+    this.pitch = Math.max(-8, Math.min(8, percent));
+    this.retime();
+    this.onChange();
+  }
+
+  /** Jog ring while playing: bend the speed for as long as it turns. */
+  setBend(fraction: number): void {
+    this.bend = Math.max(-0.5, Math.min(0.5, fraction));
+    this.retime();
+  }
+
+  // ---------- loops ----------
+
+  toggleLoop(beats: number): void {
+    if (!this.buf || !this.grid) return;
+    if (this.loop && this.loop.beats === beats) {
+      this.loop = null;
+      if (this.src && !this.srcReversed) this.src.loop = false;
+      this.onChange();
+      return;
+    }
+    const pos = this.position();
+    const start = this.loop ? this.loop.start : this.beatAtOrBefore(pos);
+    const end = Math.min(this.duration, start + beats * this.beatLength);
+    this.loop = { start, end, beats };
+    // Re-anchor at the true position, then let the source wrap on its own.
+    this.anchor(pos, this.speed);
+    if (this.src && !this.srcReversed) {
+      this.src.loopStart = start;
+      this.src.loopEnd = end;
+      this.src.loop = true;
+      if (pos >= end) this.run(start, this.speed);
+    }
+    this.onChange();
+  }
+
+  // ---------- jog: vinyl scratch ----------
+
+  scratchStart(): void {
+    if (!this.buf) return;
+    this.scratching = true;
+    this.wasPlaying = this.playing;
+    this.run(this.position(), 0);
+  }
+
+  /** Platter speed under the finger, in seconds of track per second. */
+  scratchSpeed(v: number): void {
+    if (!this.scratching) return;
+    const pos = this.position();
+    const backwards = v < 0;
+    if (backwards !== this.srcReversed || !this.src) {
+      this.run(pos, v);
+    } else {
+      this.anchor(pos, v);
+      this.src.playbackRate.setTargetAtTime(Math.max(Math.abs(v), 0.0001), this.ctx.currentTime, 0.008);
+    }
+  }
+
+  scratchEnd(): void {
+    if (!this.scratching) return;
+    this.scratching = false;
+    this.playing = this.wasPlaying;
+    this.run(this.position(), this.playing ? this.rate : 0);
+    this.onChange();
+  }
+
+  // ---------- internals ----------
+
+  /** Nearest beat when there's a grid: cues land on the beat. */
+  private snap(pos: number): number {
+    if (!this.grid) return pos;
+    const b = this.beatLength;
+    return Math.max(0, this.grid.first + Math.round((pos - this.grid.first) / b) * b);
+  }
+
+  private beatAtOrBefore(pos: number): number {
+    const b = this.beatLength;
+    return Math.max(0, this.grid!.first + Math.floor((pos - this.grid!.first) / b + 1e-6) * b);
+  }
+
+  private anchor(pos: number, speed: number): void {
+    this.anchorPos = pos;
+    this.anchorAt = this.ctx.currentTime;
+    this.speed = speed;
+  }
+
+  /** New speed from the fader or the jog, without restarting the source. */
+  private retime(): void {
+    if (!this.src || this.scratching || !(this.playing || this.previewing)) return;
+    const pos = this.position();
+    this.anchor(pos, this.rate);
+    this.src.playbackRate.setValueAtTime(this.rate, this.ctx.currentTime);
+  }
+
+  /** Play from `pos` at `speed` (0 holds the deck still). */
+  private run(pos: number, speed: number): void {
+    this.stopSource();
+    this.anchor(pos, speed);
+    if (!this.buf || speed === 0) return;
+    const backwards = speed < 0;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = backwards ? this.rev : this.buf;
+    src.playbackRate.value = Math.abs(speed);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(1, now + FADE);
+    src.connect(g).connect(this.out);
+    let offset = pos;
+    if (backwards) {
+      offset = this.duration - pos;
+    } else if (this.loop && pos < this.loop.end) {
+      src.loopStart = this.loop.start;
+      src.loopEnd = this.loop.end;
+      src.loop = true;
+    }
+    src.start(now, Math.max(0, Math.min(this.duration - 0.001, offset)));
+    src.onended = () => {
+      if (this.src === src && !src.loop) {
+        this.playing = false;
+        this.anchor(backwards ? 0 : this.duration, 0);
+        this.src = null;
+        this.onChange();
+      }
+    };
+    this.src = src;
+    this.srcGain = g;
+    this.srcReversed = backwards;
+  }
+
+  private stopSource(): void {
+    const src = this.src;
+    const g = this.srcGain;
+    if (!src || !g) return;
+    const now = this.ctx.currentTime;
+    g.gain.cancelScheduledValues(now);
+    g.gain.setValueAtTime(g.gain.value, now);
+    g.gain.linearRampToValueAtTime(0, now + FADE);
+    src.onended = null;
+    try {
+      src.stop(now + FADE + 0.001);
+    } catch {
+      /* already stopped */
+    }
+    this.src = null;
+    this.srcGain = null;
+  }
+}
+
+function reversed(ctx: BaseAudioContext, buf: AudioBuffer): AudioBuffer {
+  const out = ctx.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const src = buf.getChannelData(c);
+    const dst = out.getChannelData(c);
+    for (let i = 0, n = src.length; i < n; i++) dst[i] = src[n - 1 - i];
+  }
+  return out;
+}

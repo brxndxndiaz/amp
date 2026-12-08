@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>amp · two decks and a mixer on your phone</title>
+<meta name="description" content="amp puts two decks and a mixer on your phone, like a pair of CDJs: cue, jog, loops, hot cues, sync, EQ and a crossfader. Load tracks from your phone, Dropbox or Google Drive. BPM, beat grid and key are found on the phone. Free and open source.">
+<link rel="canonical" href="https://amp.brndndiaz.dev/">
+<meta name="theme-color" content="#0E0E12">
+<meta name="color-scheme" content="dark">
+<meta name="application-name" content="amp">
+<meta name="author" content="Brandon Diaz">
+<meta name="robots" content="index, follow">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="amp">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="amp">
+<meta property="og:url" content="https://amp.brndndiaz.dev/">
+<meta property="og:title" content="amp · two decks and a mixer on your phone">
+<meta property="og:description" content="A pocket CDJ in the browser: cue, jog, loops, sync, EQ and a crossfader. Tracks from your phone, Dropbox or Google Drive. Open source.">
+<meta property="og:image" content="https://amp.brndndiaz.dev/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The amp wordmark next to a phone showing amp's deck: two waveforms on one beat grid, a jog wheel, CUE, play and a tempo fader.">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="amp · two decks and a mixer on your phone">
+<meta name="twitter:description" content="A pocket CDJ in the browser. Tracks from your phone, Dropbox or Google Drive. Open source.">
+<meta name="twitter:image" content="https://amp.brndndiaz.dev/og.png">
+<meta name="twitter:image:alt" content="The amp wordmark next to a phone showing amp's deck.">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebApplication","name":"amp","url":"https://amp.brndndiaz.dev/","description":"Two decks and a mixer on your phone, like a pair of CDJs. Load tracks from your phone, Dropbox or Google Drive.","applicationCategory":"MultimediaApplication","operatingSystem":"Any (web browser)","browserRequirements":"Requires JavaScript and Web Audio","offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"author":{"@type":"Person","name":"Brandon Diaz","url":"https://brndndiaz.dev"},"license":"https://www.gnu.org/licenses/agpl-3.0.html","image":"https://amp.brndndiaz.dev/og.png"}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--deck:#FF7A3D;--deckInk:#15151A;--bg:#0E0E12;--panel:#15151A;--card:#1C1C22;--line:#2E2E36;--fg:#EDEDEA;--muted:#9A9AA3;--a:#FF7A3D;--b:#4D7CFF;--ink:#15151A}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:'Space Grotesk',system-ui,sans-serif;-webkit-tap-highlight-color:transparent;overscroll-behavior:none;-webkit-text-size-adjust:100%}
+/* An instrument, not a page: no selection, no long-press callout, no double-tap zoom. */
+*{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
+input[type=text]{-webkit-user-select:text;user-select:text}
+canvas,.fader,.vfader,.xfader{touch-action:none;display:block}
+svg{pointer-events:none;-webkit-user-drag:none}
+button{font:inherit;color:inherit;-webkit-appearance:none;appearance:none;cursor:pointer}
+button:disabled{cursor:default}
+button:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+main{max-width:440px;margin:0 auto;min-height:100dvh;padding:calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+.hidden{display:none!important}
+.muted{color:var(--muted)}.fg{color:var(--fg)}.a{color:var(--a)}.b{color:var(--b)}
+.mono{font-family:'JetBrains Mono',monospace}.small{font-size:11px}.tiny{font-size:10px}
+.row{display:flex;justify-content:space-between;align-items:center}
+.grow{flex:1}
+.start{justify-content:center;gap:20px}
+.word{margin:0;font-size:120px;line-height:.85;font-weight:700;letter-spacing:-.05em}
+.fader svg,.start .fader{width:220px;height:20px}
+.btn{height:52px;border-radius:14px;border:0;font-weight:700;font-size:17px;width:100%}
+.btn.a{background:var(--a);color:var(--ink)}.btn.fg{background:var(--fg);color:var(--ink)}.btn.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}
+.logo{font-size:20px;font-weight:700;letter-spacing:-.04em}
+.pill{font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;border-radius:6px;padding:3px 8px}
+.pill.a{background:var(--a);color:var(--ink)}
+.tabs{display:flex;gap:6px}
+.tab{height:32px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700}
+.tab.on{background:var(--fg);color:var(--ink);border-color:var(--fg)}
+.tab:disabled{opacity:.4}
+.view{display:flex;flex-direction:column;gap:10px;flex:1}
+.trackrow{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
+.trackinfo{min-width:0}.title{font-size:17px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bpmbox{text-align:right}.bpm{font-family:'JetBrains Mono',monospace;font-size:28px;font-weight:700;line-height:1}
+.later{opacity:.35}
+.overview{width:100%;height:32px;border-radius:6px}
+.zoom{width:100%;height:180px;border-radius:10px}
+.phase{display:flex;align-items:center;gap:10px}.phasebar{flex:1;height:14px;border-radius:4px;background:var(--panel);min-width:0}#phaseText{width:74px;text-align:right}
+.hotcues{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.hot{height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--muted);font-family:'JetBrains Mono',monospace;font-size:13px}
+.hot.set{border:0;background:#2A2312;color:#F2B544;font-weight:700}
+.controls{flex:1;display:grid;grid-template-columns:64px minmax(0,1fr) 52px;gap:10px;align-items:end;min-height:250px}
+.left{display:flex;flex-direction:column;gap:14px;align-items:center}
+.round{width:64px;height:64px;border-radius:32px;font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.cue{border:2px solid var(--deck);background:transparent;color:var(--deck)}.cue.held{background:var(--deck);color:var(--deckInk)}
+.play{border:2px solid var(--deck);background:transparent}.play svg path,.play svg rect{fill:var(--deck)}
+.play.on{background:var(--deck)}.play.on svg path,.play.on svg rect{fill:var(--deckInk)}
+.jog{width:100%;aspect-ratio:1;max-width:240px;justify-self:center;align-self:center}
+.right{display:flex;flex-direction:column;gap:10px;align-items:center}
+.mini{width:52px;height:32px;border-radius:10px;border:1px solid var(--line);background:transparent;font-family:"JetBrains Mono",monospace;font-size:11px;font-weight:700}
+.sync{border-color:var(--b);color:var(--b)}
+.fader{position:relative;width:52px;height:140px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}
+.fader .track{position:absolute;left:24px;top:12px;bottom:12px;width:4px;border-radius:2px;background:var(--line)}
+.fader .zero{position:absolute;left:14px;right:14px;top:calc(50% - 1px);height:2px;background:var(--muted)}
+.fader .knob{position:absolute;left:6px;right:6px;height:22px;border-radius:6px;background:var(--fg)}
+.loops{display:grid;grid-template-columns:56px repeat(4,1fr);gap:8px;align-items:center}
+.loopbtn{height:36px;border-radius:10px;border:1px solid var(--line);background:transparent;font-family:'JetBrains Mono',monospace;font-size:12px}
+.loopbtn.on{background:var(--fg);color:var(--ink);border-color:var(--fg);font-weight:700}
+.list{display:flex;flex-direction:column}
+.item{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}.name{font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.load{height:40px;border-radius:10px;border:0;background:var(--a);color:var(--ink);font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:700;padding:0 14px}
+.load:disabled{opacity:.4}
+.deckswitch{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.ds{width:48px;height:34px;border:0;background:transparent;color:var(--muted);font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;position:relative}
+.ds.a.on{background:var(--a);color:var(--ink)}.ds.b.on{background:var(--b);color:#fff}
+.ds.playing::after{content:"";position:absolute;top:5px;right:6px;width:5px;height:5px;border-radius:3px;background:currentColor}
+.lamp{color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:4px 10px;align-self:center}
+.lamp.on{background:var(--deck);color:var(--deckInk);border-color:var(--deck);font-weight:700}
+.strips{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.strip{border-radius:18px;background:var(--card);border:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;align-items:center;gap:8px}
+.strip .deckname{font-weight:700}.strip.a .deckname{color:var(--a)}.strip.b .deckname{color:var(--b)}
+.knobwrap{display:flex;flex-direction:column;align-items:center;gap:2px}
+canvas.knob{width:48px;height:48px}
+.chan{display:flex;gap:10px;height:190px;margin-top:4px}
+canvas.meter{width:8px;height:100%}
+.vfader{position:relative;width:46px;height:100%;border-radius:10px;background:var(--ink);border:1px solid var(--line);touch-action:none}
+.vfader .track{position:absolute;left:21px;top:10px;bottom:10px;width:4px;border-radius:2px;background:var(--line)}
+.vfader .knob2{position:absolute;left:5px;right:5px;height:22px;border-radius:6px;background:var(--fg)}
+.onair{color:var(--muted)}.strip.a .onair.on{color:var(--a);font-weight:700}.strip.b .onair.on{color:var(--b);font-weight:700}
+.xwrap{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.xfader{position:relative;height:48px;border-radius:12px;background:var(--ink);border:1px solid var(--line);touch-action:none}
+.xfader .track{position:absolute;left:14px;right:14px;top:22px;height:4px;border-radius:2px;background:var(--line)}
+.xfader .zero{position:absolute;left:calc(50% - 1px);top:12px;bottom:12px;width:2px;background:var(--muted)}
+.xfader .knob3{position:absolute;top:9px;width:26px;height:30px;border-radius:6px;background:var(--fg)}
+.cloud{display:grid;grid-template-columns:1fr 1fr;gap:10px}.cloud:has(button:not([hidden]))+.btn{margin-top:0}.cloud .btn[hidden]{display:none}
+</style>
+</head>
+<body>
+<div id="app"><main class="start"><h1 class="word">amp</h1><p class="muted">two decks and a mixer on your phone, like a pair of CDJs. load tracks from your phone, Dropbox or Google Drive.</p><noscript><p class="muted">amp needs JavaScript and Web Audio.</p></noscript></main></div>
+<script>
+  // Long press must never open a menu, select text or zoom (claude/amp.md, touch rules).
+  addEventListener("contextmenu", (e) => e.preventDefault());
+  addEventListener("gesturestart", (e) => e.preventDefault());
+  addEventListener("selectstart", (e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); });
+  addEventListener("dragstart", (e) => e.preventDefault());
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

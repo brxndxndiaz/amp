@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://amp.brndndiaz.dev/sitemap.xml
