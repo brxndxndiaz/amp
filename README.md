@@ -12,7 +12,7 @@ Two decks and a mixer on your phone, like a pair of CDJs. Open source (AGPL-3.0-
 - A room is an ECDSA P-256 key pair made on the phone that opens it. The room id is a hash of the public key; the DJ link carries the private key in the URL fragment (never sent to a server), the listen link doesn't.
 - Deck and mixer state travel in [TapeDB](https://github.com/tapedb/tapedb) presence (socket memory, no database rows), signed with the room key, so a listener can't take over the room. Every phone plays both decks itself from that state and a shared clock (`/time`).
 - Tracks a DJ adds go into the room's crate in R2 (`/crate/*` in `worker.ts`): readable with the room id, writable only with a request signed by the room key. 20 MB per track, 100 MB per room, deleted 30 days after upload.
-- See `app/room/` and `claude/amp.md` in the project notes for the details.
+- The code is in `app/room/` (keys, session, crate) and `worker.ts` (the crate routes).
 
 ## Run it
 

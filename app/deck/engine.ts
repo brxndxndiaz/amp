@@ -57,6 +57,8 @@ export class Deck {
   /** PLAY pressed during a preview: keep playing when CUE is let go. */
   private previewKept = false;
   private scratching = false;
+  /** Following another phone and catching up: the speed it really plays at. */
+  private slewBase: number | null = null;
   private wasPlaying = false;
 
   onChange: () => void = () => {};
@@ -73,7 +75,7 @@ export class Deck {
 
   /** How fast the deck is moving right now, in seconds of track per second (0 held, negative backwards). */
   get motion(): number {
-    return this.speed;
+    return this.slewBase ?? this.speed;
   }
 
   /** True while CUE is held to preview or the platter is being scratched. */
@@ -84,7 +86,9 @@ export class Deck {
   /**
    * Follow a deck driven from another phone: take its settings and move to
    * where it is now. Restarts the source only when the speed or loop changed
-   * or the position is more than 20 ms off, so small network jitter is not heard.
+   * or the position is more than 20 ms off. Smaller gaps (3–20 ms) close by
+   * playing up to 1% faster or slower for a moment, so they are neither heard
+   * as a jump nor left as a flam between the decks.
    */
   follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null }): void {
     if (!this.buf) return;
@@ -98,8 +102,20 @@ export class Deck {
     this.loop = f.loop ? { ...f.loop } : null;
     this.playing = f.playing;
     const pos = Math.max(0, Math.min(this.duration, f.pos));
-    const off = Math.abs(pos - this.position());
-    if (loopChanged || Math.abs(this.speed - f.speed) > 1e-4 || off > 0.02 || (f.speed !== 0 && !this.src)) this.run(pos, f.speed);
+    const now = this.position();
+    const ahead = pos - now; // positive: this phone is behind
+    const base = this.slewBase ?? this.speed;
+    if (loopChanged || Math.abs(base - f.speed) > 1e-4 || Math.abs(ahead) > 0.02 || (f.speed !== 0 && !this.src)) {
+      this.run(pos, f.speed);
+    } else if (f.speed > 0 && this.src && !this.srcReversed && Math.abs(ahead) > 0.003) {
+      const nudged = f.speed * (1 + Math.max(-0.01, Math.min(0.01, ahead)));
+      this.anchor(now, nudged);
+      this.slewBase = f.speed; // after anchor(), which clears it
+      this.src.playbackRate.setValueAtTime(nudged, this.ctx.currentTime);
+    } else if (this.slewBase !== null && this.src) {
+      this.anchor(now, f.speed);
+      this.src.playbackRate.setValueAtTime(Math.abs(f.speed) || 0.0001, this.ctx.currentTime);
+    }
     this.onChange();
   }
 
@@ -331,6 +347,7 @@ export class Deck {
     this.anchorPos = pos;
     this.anchorAt = this.ctx.currentTime;
     this.speed = speed;
+    this.slewBase = null; // any change of motion ends a catch-up
     this.onMotion();
   }
 
@@ -345,6 +362,7 @@ export class Deck {
   /** Play from `pos` at `speed` (0 holds the deck still). */
   private run(pos: number, speed: number): void {
     this.stopSource();
+    this.slewBase = null;
     this.anchor(pos, speed);
     if (!this.buf || speed === 0) return;
     const backwards = speed < 0;
