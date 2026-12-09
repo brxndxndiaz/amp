@@ -1335,6 +1335,12 @@ function chatChrome(): void {
 }
 function wireSocial(): void {
   const main = $("main.deck");
+  // A tap anywhere on the chat box puts the caret in it, whatever the browser thinks of the page around it.
+  $("#chatForm").addEventListener("pointerup", (e) => {
+    const input = $<HTMLInputElement>("#chatInput");
+    if ((e.target as HTMLElement).closest(".chatsend") || document.activeElement === input) return;
+    input.focus();
+  });
   $("#chatForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const input = $<HTMLInputElement>("#chatInput");
@@ -1381,7 +1387,9 @@ let lastOnAir = "";
 function nowPlayingChrome(): void {
   if (session?.role !== "listen") return;
   const label = (n: string) => { const i = n.indexOf(" - "); return i > 0 ? { artist: n.slice(0, i), title: n.slice(i + 3) } : { artist: "", title: n }; };
-  const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] && decks[ch].playing && mixer.onAir(ch));
+  const playing = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] && decks[ch].playing);
+  const heard = playing.filter((ch) => mixer.onAir(ch));
+  const on = heard.length ? heard : playing;
   const off = (["a", "b"] as Ch[]).find((ch) => loaded[ch] && !on.includes(ch));
   const names = on.map((ch) => loaded[ch]!.name);
   const key = names.join(" × ");
