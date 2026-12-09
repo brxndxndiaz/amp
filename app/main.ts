@@ -1525,7 +1525,7 @@ function renderList(): void {
     // Whole BPMs as whole numbers, others to one decimal; nothing yet is a quiet dash, not a placeholder in full white.
     const bpmText = bpm ? (Math.abs(bpm - Math.round(bpm)) < 0.05 ? String(Math.round(bpm)) : bpm.toFixed(1)) : "";
     const none = queued(t) ? `<span class="none pending" title="being analysed">···</span>` : `<span class="none">–</span>`;
-    const nums = `${bpmText || "–"} · ${key || "–"} · ${dur ? clock(dur) : "–"}`;
+    const nums = `${bpmText || "–"} · ${key ? `<span style="color:${keyColor(key) ?? "inherit"}">${escapeHtml(key)}</span>` : "–"} · ${dur ? clock(dur) : "–"}`;
     const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] === t || (t.twin && loaded[ch] === t.twin));
     const busy = /^(sending|reading|downloading|waiting|removing|too big|couldn't|this file|not kept)/.test(t.status);
     // Every row has the same slots in the same places: one per deck, then remove. A slot that has nothing to do stays empty.
@@ -1537,7 +1537,7 @@ function renderList(): void {
       ? `<button type="button" class="mini rm" data-remove="${t.id}" aria-label="${t.crate ? "remove from the room" : "remove from amp"}">✕</button>` : `<span class="rm"></span>`;
     const cover = t.cover ? `<div class="cover" style="background-image:url('${t.cover}')"></div>` : `<div class="cover">${NOTE_ICON}</div>`;
     return `<div class="item" data-id="${t.id}">${cover}<div class="meta"><div class="name">${escapeHtml(title)}</div><div class="sub small muted">${sub}<span class="inline mono"> · ${nums}</span></div></div>`
-      + `<span class="num mono">${bpmText || none}</span><span class="num mono key">${key ? escapeHtml(key) : none}</span><span class="num mono">${dur ? clock(dur) : none}</span>`
+      + `<span class="num mono">${bpmText || none}</span><span class="num mono key">${key ? `<span class="keychip" style="--k:${keyColor(key) ?? "var(--fg)"}">${escapeHtml(key)}</span>` : none}</span><span class="num mono">${dur ? clock(dur) : none}</span>`
       + `<div class="acts">${actions}${remove}</div></div>`;
   };
   const folders = reopen.map((f) => `<div class="item folder"><div class="meta"><div class="name">${FOLDER_ICON} ${escapeHtml(f.name)}</div><div class="mono small muted">your folder from last time</div></div><button type="button" class="load fg" data-reopen="${escapeHtml(f.name)}">OPEN</button><button type="button" class="mini" data-forget="${escapeHtml(f.name)}" aria-label="forget this folder">✕</button></div>`).join("");
@@ -1650,6 +1650,21 @@ function roomChrome(): void {
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+/**
+ * Keys in the Camelot wheel's colours, as Mixed In Key and rekordbox show them:
+ * each number has its own hue going round the wheel, so keys that mix (same
+ * number, or one step either way) have neighbouring colours. Minor (A) a shade
+ * deeper than major (B). Null for anything that isn't a Camelot code.
+ */
+function keyColor(code: string): string | null {
+  const m = /^(\d{1,2})([AB])$/i.exec(code.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (n < 1 || n > 12) return null;
+  const hue = (160 - (n - 1) * 30 + 360) % 360;
+  return m[2].toUpperCase() === "A" ? `hsl(${hue} 70% 62%)` : `hsl(${hue} 85% 74%)`;
 }
 
 // ---------- the computer keyboard ----------
@@ -1978,7 +1993,10 @@ function refresh(): void {
     title.textContent = t ? t.name : "no track loaded";
     title.classList.toggle("muted", !t);
     inDeck(ch, "[data-bpm]").textContent = d.grid ? (d.grid.bpm * (1 + d.pitch / 100)).toFixed(1) : "---.-";
-    inDeck(ch, "[data-key]").textContent = a ? a.key.code : "--";
+    const deckKey = t?.tagKey ?? a?.key.code ?? "";
+    const keyEl = inDeck(ch, "[data-key]");
+    keyEl.textContent = deckKey || "--";
+    keyEl.style.color = keyColor(deckKey) ?? "";
     inDeck(ch, "[data-pitch]").textContent = `${d.pitch > 0 ? "+" : ""}${d.pitch.toFixed(1)}%`;
     inDeck(ch, "[data-play]").classList.toggle("on", d.playing);
     allInDeck(ch, "[data-hot]").forEach((b) => b.classList.toggle("set", d.hotCues[Number(b.dataset.hot)] !== null));
