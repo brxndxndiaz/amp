@@ -189,12 +189,17 @@ export function alignToTransients(pcm: Float32Array, sr: number, bpm: number, fi
     }
     return best;
   };
+  // Coarse to fine: ±3% around the guess (a beat tracker can be off by a BPM or two), then closer.
   let top = { bpm, ...bestPhase(bpm, null, 0, 0.002) };
-  for (let b = bpm * 0.995; b <= bpm * 1.005; b += 0.01) {
-    const p = bestPhase(b, null, 0, 0.002);
+  for (let b = bpm * 0.97; b <= bpm * 1.03; b += 0.02) {
+    const p = bestPhase(b, null, 0, 0.003);
     if (p.score > top.score) top = { bpm: b, ...p };
   }
-  for (let b = top.bpm - 0.012; b <= top.bpm + 0.012; b += 0.001) {
+  for (let b = top.bpm - 0.03; b <= top.bpm + 0.03; b += 0.004) {
+    const p = bestPhase(b, top.first, 0.02, 0.001);
+    if (p.score > top.score) top = { bpm: b, ...p };
+  }
+  for (let b = top.bpm - 0.006; b <= top.bpm + 0.006; b += 0.001) {
     const p = bestPhase(b, top.first, 0.006, 0.00025);
     if (p.score > top.score) top = { bpm: b, ...p };
   }

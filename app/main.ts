@@ -51,6 +51,8 @@ interface Track {
   size?: number;
   /** Folder it was found in, for the list and search. */
   path?: string;
+  /** The waveform alone, while the rest of the analysis is still running. */
+  wave?: AnalysisResult;
   /** Analysis cache key on this device (app/library/store.ts). */
   key?: string;
   /** Analysis tried (so a file that can't be read isn't tried forever). */
@@ -1673,9 +1675,20 @@ async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
   try {
     const pcm = await toAnalysisPcm(buf);
     const handMade = t.analysis?.grid?.edited ? t.analysis.grid : null;
+    const onDeckNow = onDeck(t) || (!!t.twin && onDeck(t.twin));
     t.analysis = await analyse(pcm, (stage) => {
       if (stage === "grid" && t.status.startsWith("finding")) { t.status = "finding the key…"; renderList(); }
+    }, {
+      urgent: onDeckNow,
+      onWave: (bands) => {
+        const wave: AnalysisResult = { grid: null, key: { name: "", code: "", strength: 0 }, bands, block: 128, sampleRate: 44100, ms: 0 };
+        t.wave = wave;
+        if (t.twin) t.twin.wave = wave;
+        for (const ch of ["a", "b"] as Ch[]) if (loaded[ch] === t || (t.twin && loaded[ch] === t.twin)) overviews[ch] = null;
+      },
     });
+    t.wave = undefined;
+    if (t.twin) t.twin.wave = undefined;
     if (handMade) t.analysis.grid = handMade; // your own grid wins over a new analysis
     else applyRekordbox(t); // or rekordbox's
     if (t.status.startsWith("finding")) t.status = "";
@@ -2605,7 +2618,7 @@ function frame(): void {
       const d = decks[ch];
       const ov = inDeck<HTMLCanvasElement>(ch, "[data-overview]");
       if (!shown(ov)) continue;
-      const a = loaded[ch]?.analysis ?? null;
+      const a = loaded[ch]?.analysis ?? loaded[ch]?.wave ?? null;
       const w = Math.round(ov.clientWidth * dpr);
       if (a && d.duration && (!overviews[ch] || Math.abs(overviews[ch]!.dim.width - w) > w * 0.2)) {
         overviews[ch] = overviewImage(a, d.duration, w, Math.round(ov.clientHeight * dpr), PALETTES[ch]);
@@ -2619,7 +2632,7 @@ function frame(): void {
     const zoom = $<HTMLCanvasElement>("#zoom");
     if (shown(zoom)) {
       const lane = (ch: Ch, weight: number) => ({
-        deck: decks[ch], analysis: loaded[ch]?.analysis ?? null, palette: PALETTES[ch],
+        deck: decks[ch], analysis: loaded[ch]?.analysis ?? loaded[ch]?.wave ?? null, palette: PALETTES[ch],
         label: `${ch.toUpperCase()}${layout === "phone" && ch !== cur && decks[ch].grid ? " · " + (decks[ch].grid!.bpm * (1 + decks[ch].pitch / 100)).toFixed(1) : ""}`,
         status: (loaded[ch]?.status ?? "").toUpperCase(), weight,
       });

@@ -13,6 +13,8 @@ import { fitGrid, toKeyCode } from "./grid";
 import { ANALYSIS_VERSION, type AnalysisResult } from "./types";
 
 const SR = 44100;
+/** Seconds of a long track Essentia's beat tracker listens to. */
+const RHYTHM_WINDOW = 60;
 /** Samples per waveform point: about 2.9 ms, finer than a screen pixel at 8 beats. */
 export const BLOCK = 128;
 
@@ -22,13 +24,24 @@ self.onmessage = (e: MessageEvent<{ pcm: Float32Array }>) => {
   const { pcm } = e.data;
   const t0 = performance.now();
   const bands = envelopes(pcm);
-  post({ stage: "waveform" });
+  // The waveform goes out at once (a copy): the deck draws it while the beats are still being found.
+  post({ stage: "waveform", wave: { low: bands.low.slice(), mid: bands.mid.slice(), high: bands.high.slice() } });
   if (!essentia) essentia = new Essentia(EssentiaWASM);
   const signal = essentia.arrayToVector(pcm);
 
-  const rhythm = essentia.RhythmExtractor2013(signal, 208, "multifeature", 40);
-  const ticks: number[] = Array.from(essentia.vectorToArray(rhythm.ticks) as Float32Array);
+  // Essentia's beat tracker is most of the time (about 4 s per minute of audio on a fast laptop).
+  // On a long track it listens to a minute from the middle, where the drums are; the
+  // whole track's transients then set the grid's tempo and phase (alignToTransients).
+  const tw = performance.now();
+  const span = RHYTHM_WINDOW * SR;
+  const from = pcm.length > span * 1.25 ? Math.floor((pcm.length - span) / 2) : 0;
+  const part = from ? essentia.arrayToVector(pcm.subarray(from, from + span)) : signal;
+  const rhythm = essentia.RhythmExtractor2013(part, 208, "multifeature", 40);
+  if (part !== signal) part.delete?.();
+  const tr = performance.now();
+  const ticks: number[] = Array.from(essentia.vectorToArray(rhythm.ticks) as Float32Array, (t) => t + from / SR);
   const grid = fitGrid(ticks, rhythm.bpm, rhythm.confidence, pcm, SR);
+  const tg = performance.now();
   post({ stage: "grid" });
 
   const k = essentia.KeyExtractor(signal, true, 4096, 4096, 12, 3500, 60, 25, 0.2, "edma", SR);
@@ -42,7 +55,7 @@ self.onmessage = (e: MessageEvent<{ pcm: Float32Array }>) => {
     block: BLOCK,
     sampleRate: SR,
     ms: Math.round(performance.now() - t0),
-    debug: { ticks, essentiaBpm: rhythm.bpm },
+    debug: { ticks, essentiaBpm: rhythm.bpm, stages: { wave: Math.round(tw - t0), rhythm: Math.round(tr - tw), fit: Math.round(tg - tr), key: Math.round(performance.now() - tg) } } as any,
   };
   (self as unknown as Worker).postMessage({ result }, [bands.low.buffer, bands.mid.buffer, bands.high.buffer]);
 };

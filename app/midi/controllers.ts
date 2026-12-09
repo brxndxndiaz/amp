@@ -1,3 +1,4 @@
+import type { WheelPart } from "../deck/jog";
 /**
  * Built-in mappings for DJ controllers, by the MIDI messages each one sends.
  *
@@ -30,7 +31,7 @@ export type Bind =
   | { k: "padmode"; mode: "hot" | "loop"; ch: Ch }
   | { k: "touch"; ch: Ch }
   /** A jog turn: by the top (touched), the ring, or either (decided by touch). */
-  | { k: "wheel"; part: "top" | "ring" | "any"; ch: Ch }
+  | { k: "wheel"; part: WheelPart | "any"; ch: Ch }
   | { k: "abs"; t: Target; ch?: Ch; bits: "7" | "msb" | "lsb"; flip?: boolean };
 
 export interface Controller {
@@ -42,6 +43,8 @@ export interface Controller {
   ticksPerTurn: number;
   /** Has a touch sensor on the jog top. */
   touch: boolean;
+  /** Its top always scratches, as its own software has it (whatever amp's JOG MODE says). */
+  vinylTop?: boolean;
   /** LED value for "off": some controllers dim instead. */
   ledOff: number;
   binds: [status: number, data1: number, bind: Bind][];
@@ -57,10 +60,15 @@ const pioneer = (headphones: boolean): Controller["binds"] => [
     [0x90 + n, 0x0c, { k: "button", b: "cue", ch }],
     [0x90 + n, 0x58, { k: "button", b: "sync", ch }],
     [0x90 + n, 0x54, { k: "button", b: "pfl", ch }],
+    // The wheel as the controller describes it (Mixxx: Pioneer-DDJ-400): touching the top
+    // scratches (0x22, its vinyl mode), spinning the platter untouched (0x23) and the side
+    // ring (0x21) nudge, SHIFT + turn (0x29) searches; SHIFT + touch (0x67) is a touch too.
     [0x90 + n, 0x36, { k: "touch", ch }],
+    [0x90 + n, 0x67, { k: "touch", ch }],
     [0xb0 + n, 0x21, { k: "wheel", part: "ring", ch }],
-    [0xb0 + n, 0x22, { k: "wheel", part: "top", ch }],
-    [0xb0 + n, 0x23, { k: "wheel", part: "top", ch }],
+    [0xb0 + n, 0x22, { k: "wheel", part: "scratch", ch }],
+    [0xb0 + n, 0x23, { k: "wheel", part: "ring", ch }],
+    [0xb0 + n, 0x29, { k: "wheel", part: "search", ch }],
     [0xb0 + n, 0x00, { k: "abs", t: "tempo", ch, bits: "msb" }],
     [0xb0 + n, 0x20, { k: "abs", t: "tempo", ch, bits: "lsb" }],
     [0xb0 + n, 0x13, { k: "abs", t: "fader", ch, bits: "msb" }],
@@ -87,12 +95,12 @@ const pioneer = (headphones: boolean): Controller["binds"] => [
 export const CONTROLLERS: Controller[] = [
   {
     id: "ddj-400", name: "Pioneer DJ DDJ-400", match: /ddj-?400/i,
-    enc: "center", ticksPerTurn: 720, touch: true, ledOff: 0x00,
+    enc: "center", ticksPerTurn: 720, touch: true, vinylTop: true, ledOff: 0x00,
     binds: pioneer(true),
   },
   {
     id: "ddj-flx4", name: "Pioneer DJ DDJ-FLX4", match: /flx-?4/i,
-    enc: "center", ticksPerTurn: 720, touch: true, ledOff: 0x00,
+    enc: "center", ticksPerTurn: 720, touch: true, vinylTop: true, ledOff: 0x00,
     binds: pioneer(false), // its headphone level is analog
   },
   {

@@ -15,6 +15,15 @@
 import { FRAMES_PER_SECOND, SECONDS_PER_TURN, type Deck } from "./engine";
 
 type Action = "none" | "scratch" | "bend" | "search";
+/**
+ * Which part of a controller's wheel turned, as the controller itself says:
+ * the top (amp's JOG MODE decides), the ring (always a nudge), the top in the
+ * controller's own vinyl mode (always a scratch), or SHIFT + turn (a fast search).
+ */
+export type WheelPart = "top" | "ring" | "scratch" | "search";
+
+/** SHIFT + jog: one turn moves this many seconds through the track. */
+const SEARCH_SECONDS_PER_TURN = 16;
 
 /** One turn a second bends the tempo by 10%. */
 const BEND_PER_TURN_PER_SECOND = 0.1;
@@ -35,12 +44,12 @@ export class Jog {
 
   constructor(private readonly deck: () => Deck) {}
 
-  private begin(onTop: boolean): void {
+  private begin(onTop: boolean, vinyl = this.mode === "vinyl"): void {
     const d = this.deck();
     this.touch = onTop ? "top" : "ring";
     this.frames = 0;
     if (!d.playing) this.action = "search";                      // paused: frame search, both modes
-    else if (this.mode === "vinyl" && onTop) this.action = "scratch"; // VINYL top: the record stops under the finger
+    else if (vinyl && onTop) this.action = "scratch";            // VINYL top: the record stops under the finger
     else this.action = "bend";                                    // CDJ mode, or the ring: nudge
     if (this.action === "scratch") d.scratchStart();
   }
@@ -96,22 +105,32 @@ export class Jog {
   // ---------- a controller's wheel ----------
 
   /** The top of the wheel is touched or let go. */
-  touchTop(on: boolean): void {
+  touchTop(on: boolean, vinyl?: boolean): void {
     if (on) {
       if (!this.deck().buf) return;
       this.end();
       this.held = true;
-      this.begin(true);
+      this.begin(true, vinyl);
     } else if (this.held) {
       this.held = false;
       this.end();
     }
   }
 
-  /** The wheel turned by `turns`; `onTop` says whether it was turned by its top. */
-  ticks(turns: number, onTop: boolean): void {
-    if (!this.deck().buf || !turns) return;
-    if (this.action === "none") this.begin(onTop);
+  /** The wheel turned by `turns`, by `part` of it. */
+  ticks(turns: number, part: WheelPart): void {
+    const d = this.deck();
+    if (!d.buf || !turns) return;
+    if (part === "search") {
+      // SHIFT + jog: through the track fast, playing or not
+      const to = Math.max(0, Math.min(d.duration, d.position() + turns * SEARCH_SECONDS_PER_TURN));
+      if (d.playing) d.jump(to); else d.seek(to);
+      return;
+    }
+    const onTop = part === "top" || part === "scratch";
+    // The controller says its top is scratching (its own vinyl mode): a touch that began as a nudge becomes a scratch.
+    if (part === "scratch" && this.action === "bend" && d.playing) { d.setBend(0); this.action = "none"; }
+    if (this.action === "none") this.begin(onTop, part === "scratch" ? true : undefined);
     if (this.action === "search") this.search(turns);
     else {
       this.acc += turns;

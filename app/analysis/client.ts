@@ -18,10 +18,22 @@ export async function toAnalysisPcm(buf: AudioBuffer): Promise<Float32Array> {
  */
 let worker: Worker | null = null;
 let used = 0;
-let chain: Promise<unknown> = Promise.resolve();
+/** Waiting jobs: a track on a deck goes ahead of the library's background analysis. */
+const waiting: { urgent: boolean; start: () => void }[] = [];
+let running = false;
+function next(): void {
+  if (running) return;
+  const i = waiting.findIndex((w) => w.urgent);
+  const job = waiting.splice(i >= 0 ? i : 0, 1)[0];
+  if (!job) return;
+  running = true;
+  job.start();
+}
 
-export function analyse(pcm: Float32Array, onStage: (stage: string) => void): Promise<AnalysisResult> {
-  const job = chain.then(() => new Promise<AnalysisResult>((resolve, reject) => {
+export type Wave = AnalysisResult["bands"];
+
+export function analyse(pcm: Float32Array, onStage: (stage: string) => void, opts: { urgent?: boolean; onWave?: (w: Wave) => void } = {}): Promise<AnalysisResult> {
+  const job = new Promise<AnalysisResult>((resolveJob, rejectJob) => waiting.push({ urgent: !!opts.urgent, start: () => new Promise<AnalysisResult>((resolve, reject) => {
     if (!worker || used >= 25) { worker?.terminate(); worker = new Worker(new URL("/analysis.js", location.href)); used = 0; }
     used++;
     const w = worker;
@@ -36,6 +48,7 @@ export function analyse(pcm: Float32Array, onStage: (stage: string) => void): Pr
       reject(new Error(why));
     };
     w.onmessage = (e) => {
+      if (e.data.wave) opts.onWave?.(e.data.wave as Wave);
       if (e.data.stage) onStage(e.data.stage);
       if (e.data.error) fail(String(e.data.error));
       if (e.data.result) { clearTimeout(limit); resolve(e.data.result as AnalysisResult); }
@@ -43,7 +56,7 @@ export function analyse(pcm: Float32Array, onStage: (stage: string) => void): Pr
     w.onerror = (e) => { e.preventDefault(); fail(e.message || "analysis failed"); };
     w.onmessageerror = () => fail("analysis failed");
     w.postMessage({ pcm }, [pcm.buffer]);
-  }));
-  chain = job.catch(() => {});
+  }).then(resolveJob, rejectJob).finally(() => { running = false; next(); }) }));
+  next();
   return job;
 }

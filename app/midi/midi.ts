@@ -236,7 +236,7 @@ export class Midi {
       case "padmode": if (down) { this.padMode.get(dev.name)![b.ch] = b.mode; this.host.changed(); } return;
       case "touch": {
         this.touchHeld.get(dev.name)![b.ch] = down;
-        if (h.plays(b.ch) || !down) h.jog(b.ch).touchTop(down);
+        if (h.plays(b.ch) || !down) h.jog(b.ch).touchTop(down, dev.known?.vinylTop || undefined);
         return;
       }
       case "wheel": {
@@ -246,8 +246,8 @@ export class Midi {
         const ring = b.part === "ring" && !dev.known && dev.taught?.ringTicksPerTurn;
         const perTurn = (ring ? dev.taught!.ringTicksPerTurn : dev.known?.ticksPerTurn ?? dev.taught?.ticksPerTurn) || 300;
         const hasTouch = dev.known ? dev.known.touch : !!dev.taught?.binds.some(([, , k]) => k === `touch:${b.ch}`);
-        const onTop = b.part === "top" || (b.part === "any" && (hasTouch ? this.touchHeld.get(dev.name)![b.ch] : true));
-        h.jog(b.ch).ticks(ticks / perTurn, onTop);
+        const part = b.part !== "any" ? b.part : hasTouch && !this.touchHeld.get(dev.name)![b.ch] ? "ring" : "top";
+        h.jog(b.ch).ticks(ticks / perTurn, part);
         return;
       }
       case "abs": {
@@ -354,7 +354,7 @@ export class Midi {
       const row = LEARN_ROWS.find((r) => sameBind(r.bind, b));
       if (row) out.add(row.key);
       if (b.k === "pad") { out.add(`hot${b.i}:${b.ch}`); out.add(`loop${[1, 2, 4, 8][b.i]}:${b.ch}`); }
-      if (b.k === "wheel" && b.part === "top") out.add(`jog:${b.ch}`);
+      if (b.k === "wheel" && (b.part === "top" || b.part === "scratch")) out.add(`jog:${b.ch}`);
     }
     return out;
   }
