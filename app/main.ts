@@ -1338,7 +1338,7 @@ function closeDjSay(): void {
 function floatReaction(e: string, self: boolean): void {
   const box = document.querySelector<HTMLElement>("#floaters");
   // However big the crowd: at most a few at a time, a beat apart, so the DJ sees the mood without the noise.
-  if (!box || box.childElementCount >= 6 || (!self && performance.now() - lastFloat < 350)) return;
+  if (!box || box.childElementCount >= 14 || (!self && performance.now() - lastFloat < 60)) return;
   lastFloat = performance.now();
   const el = document.createElement("span");
   el.className = "floater" + (self ? " self" : "");
@@ -1390,11 +1390,14 @@ function wireSocial(): void {
   $$<HTMLElement>("[data-react]").forEach((b) => press(b, () => {
     if (!session || session.reactWait() > 0) return;
     session.react(b.dataset.react!);
-    // The buttons rest for the cooldown, and show it.
-    const bar = $(".reactbar");
-    bar.classList.add("cooling");
-    bar.style.setProperty("--cool", `${RoomSession.REACT_COOLDOWN}ms`);
-    setTimeout(() => bar.classList.remove("cooling"), RoomSession.REACT_COOLDOWN);
+    // Out of reactions for a moment: the buttons rest until the next one is ready, and show it.
+    const wait = session.reactWait();
+    if (wait > 0) {
+      const bar = $(".reactbar");
+      bar.classList.add("cooling");
+      bar.style.setProperty("--cool", `${wait}ms`);
+      setTimeout(() => bar.classList.remove("cooling"), wait);
+    }
   }));
   $("#chatNameBtn").addEventListener("click", askName);
   $("#historyList").addEventListener("click", (e) => {

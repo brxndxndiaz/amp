@@ -68,7 +68,9 @@ export interface MixSnap {
  * the sender's last few, and only people in the room right now see it.
  */
 interface Said { i: number; t: number; m: string }
-interface Social { n?: string; s?: Said[]; x?: { i: number; e: string } }
+interface Reaction { i: number; e: string }
+/** x: the last few reactions (a quick burst survives presence updates arriving merged). */
+interface Social { n?: string; s?: Said[]; x?: Reaction[] }
 export const REACTIONS = ["🔥", "🙌", "❤️", "😮", "🎉"];
 /** What listeners may do, as the DJs set it: chat and react, react only, or just listen. */
 export type SocialMode = "all" | "react" | "off";
@@ -139,7 +141,6 @@ export class RoomSession {
   private saidN = 0;
   private seen = new Set<string>();
   private reacted = new Map<string, number>();
-  private reactShown = new Map<string, number>();
   /** Chat setting: the newest any DJ signed. */
   mode: SocialMode = "all";
   private modeAt = 0;
@@ -275,18 +276,30 @@ export class RoomSession {
     this.pushSocial();
   }
 
-  /** One reaction every few seconds per person, so a crowd can't turn the DJ's screen into confetti. */
-  static readonly REACT_COOLDOWN = 3000;
-  private lastReact = 0;
+  /**
+   * Reactions come in bursts, like hearts on a stream: up to REACT_BURST at once,
+   * refilling at REACT_RATE a second. Enough to show a moment, not enough to bury the decks.
+   */
+  static readonly REACT_BURST = 5;
+  static readonly REACT_RATE = 2.5;
+  private tokens = RoomSession.REACT_BURST;
+  private tokensAt = Date.now();
+  private refill(): void {
+    const now = Date.now();
+    this.tokens = Math.min(RoomSession.REACT_BURST, this.tokens + ((now - this.tokensAt) / 1000) * RoomSession.REACT_RATE);
+    this.tokensAt = now;
+  }
   /** Milliseconds until this phone may react again (0 = now). */
   reactWait(): number {
-    return Math.max(0, this.lastReact + RoomSession.REACT_COOLDOWN - Date.now());
+    this.refill();
+    return this.tokens >= 1 ? 0 : Math.ceil(((1 - this.tokens) / RoomSession.REACT_RATE) * 1000);
   }
 
   react(emoji: string): void {
     if (!REACTIONS.includes(emoji) || this.reactWait() > 0) return;
-    this.lastReact = Date.now();
-    this.social.x = { i: Date.now(), e: emoji };
+    this.tokens -= 1;
+    const list = [...(this.social.x ?? []), { i: Date.now() * 10 + (++this.saidN % 10), e: emoji }];
+    this.social.x = list.slice(-RoomSession.REACT_BURST);
     this.pushSocial();
   }
 
@@ -312,21 +325,33 @@ export class RoomSession {
       if (typeof m.t === "number" && serverNow() - m.t > 60_000) continue;
       this.host.chat?.({ key, from: clientId, name, text: m.m.slice(0, 240), at: Number(m.t) || serverNow(), dj, self });
     }
-    // A reaction is news when it changed since we first saw this phone (one already there when we came in isn't).
-    const xi = p.x && typeof p.x.i === "number" ? p.x.i : 0;
-    if (!this.reacted.has(clientId)) { this.reacted.set(clientId, self ? -1 : xi); if (!self) return; }
-    const last = this.reacted.get(clientId);
-    if (xi && xi !== last && p.x && REACTIONS.includes(p.x.e)) {
-      this.reacted.set(clientId, xi);
-      const prev = this.reactShown.get(clientId) ?? 0;
-      if (self || Date.now() - prev >= RoomSession.REACT_COOLDOWN - 200) { this.reactShown.set(clientId, Date.now()); this.host.react?.(p.x.e, self); }
-    }
+    // Reactions are news when they're newer than what we'd seen of this phone (ones already there when we came in aren't).
+    const xs = (Array.isArray(p.x) ? p.x : []).filter((r) => r && typeof r.i === "number" && REACTIONS.includes(r.e));
+    const top = xs.reduce((m, r) => Math.max(m, r.i), 0);
+    if (!this.reacted.has(clientId)) { this.reacted.set(clientId, self ? 0 : top); if (!self) return; }
+    const last = this.reacted.get(clientId)!;
+    const fresh = xs.filter((r) => r.i > last).slice(-RoomSession.REACT_BURST);
+    if (!fresh.length) return;
+    this.reacted.set(clientId, top);
+    // The same burst limit on every screen, whatever a phone sends.
+    const shown = self ? fresh : fresh.slice(0, this.reactBudget(clientId, fresh.length));
+    shown.forEach((r, k) => setTimeout(() => this.host.react?.(r.e, self), k * 90));
+  }
+
+  private reactSeen = new Map<string, { t: number; at: number }>();
+  /** How many of `want` reactions from this phone may show now; those are spent. */
+  private reactBudget(clientId: string, want: number): number {
+    const now = Date.now(), b = this.reactSeen.get(clientId) ?? { t: RoomSession.REACT_BURST, at: now };
+    const t = Math.min(RoomSession.REACT_BURST, b.t + ((now - b.at) / 1000) * RoomSession.REACT_RATE);
+    const n = Math.min(want, Math.floor(t));
+    this.reactSeen.set(clientId, { t: t - n, at: now });
+    return n;
   }
 
   /** Messages that arrived while chat was off stay unseen-as-news later. */
   private markSeen(clientId: string, p: Social, messagesOnly = false): void {
     for (const m of Array.isArray(p.s) ? p.s : []) if (m && typeof m.i === "number") this.seen.add(`${clientId}:${m.i}`);
-    if (!messagesOnly && p.x && typeof p.x.i === "number") this.reacted.set(clientId, p.x.i);
+    if (!messagesOnly && Array.isArray(p.x)) this.reacted.set(clientId, p.x.reduce((m, r) => Math.max(m, typeof r?.i === "number" ? r.i : 0), 0));
   }
 
   /** The local mixer moved: publish it (last touch wins). */
