@@ -225,6 +225,8 @@ export default {
     const url = new URL(request.url);
 
     // The shared clock: the server's time, nothing stored.
+    // the front door: the landing page; the app itself is /app and every room is /r/<id>
+    if (url.pathname === "/") return env.ASSETS.fetch(new Request(new URL("/home", url), request));
     if (url.pathname === "/time") {
       return new Response(JSON.stringify({ t: Date.now() }), {
         headers: { "content-type": "application/json", "cache-control": "no-store" },

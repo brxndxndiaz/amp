@@ -134,7 +134,7 @@ if (roomPath && ROOM_ID.test(roomPath[1])) {
     void start();
   }, { once: true });
 } else {
-  if (location.pathname !== "/") history.replaceState(null, "", "/");
+  if (location.pathname !== "/app") history.replaceState(null, "", "/app");
   app.innerHTML = `
 <main class="start">
   ${BRAND}
@@ -606,7 +606,7 @@ function buildScreen(): void {
   $("#accountClose").addEventListener("click", () => { $("#accountSheet").hidden = true; });
   $("#accountSheet").addEventListener("click", (e) => { if (e.target === $("#accountSheet")) $("#accountSheet").hidden = true; });
   // The lamp and name go home (alone): to open a room or come back later.
-  document.querySelector(".brand .logo")?.addEventListener("click", () => { if (!session) { saveSolo(); rememberMode(""); location.href = "/"; } });
+  document.querySelector(".brand .logo")?.addEventListener("click", () => { if (!session) { saveSolo(); rememberMode(""); location.href = "/app"; } });
   midiChrome();
   addEventListener("resize", applyLayout);
   addEventListener("orientationchange", applyLayout);
@@ -2135,7 +2135,7 @@ function leaveRoom(): void {
   session?.leave();
   session = null;
   void ctx?.close();
-  location.assign("/");
+  location.assign("/app");
 }
 
 function roomChrome(): void {
