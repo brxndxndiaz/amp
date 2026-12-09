@@ -7,6 +7,10 @@ Two decks and a mixer on your phone, like a pair of CDJs. Open source (AGPL-3.0-
 - **Tracks:** from the phone, Dropbox or Google Drive. BPM, beat grid and key are found on the phone with [Essentia](https://essentia.upf.edu) (essentia.js, AGPL-3.0).
 - **Back to back:** open a room, send the DJ link to another DJ and the listen link to everyone else. Each DJ plays one deck on their own phone, both share one mixer, and listeners hear the room 1.5 s behind, in step. Live only: nothing is recorded.
 
+## The mark
+
+The ON AIR lamp, split between two DJs: deck A's orange half and deck B's blue half, back to back. In the app it's live: each half lights while its deck is on air (`app/ui/lamp.ts`).
+
 ## How a room works
 
 - A room is an ECDSA P-256 key pair made on the phone that opens it. The room id is a hash of the public key; the DJ link carries the private key in the URL fragment (never sent to a server), the listen link doesn't.

@@ -27,13 +27,13 @@
 <meta property="og:image" content="https://amp.brndndiaz.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="The amp wordmark next to a phone showing amp's deck: two waveforms on one beat grid, a jog wheel, CUE, play and a tempo fader.">
+<meta property="og:image:alt" content="The amp lamp and name beside the line: two decks and a mixer on your phone. go back to back, live. Two large half circles, orange and blue, stand back to back on the right.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="amp · two decks and a mixer on your phone">
 <meta name="twitter:description" content="A pocket CDJ in the browser. Tracks from your phone, Dropbox or Google Drive. Open source.">
 <meta name="twitter:image" content="https://amp.brndndiaz.dev/og.png">
-<meta name="twitter:image:alt" content="The amp wordmark next to a phone showing amp's deck.">
+<meta name="twitter:image:alt" content="The amp lamp: an orange and a blue half circle, back to back.">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"WebApplication","name":"amp","url":"https://amp.brndndiaz.dev/","description":"Two decks and a mixer on your phone, like a pair of CDJs. Load tracks from your phone, Dropbox or Google Drive.","applicationCategory":"MultimediaApplication","operatingSystem":"Any (web browser)","browserRequirements":"Requires JavaScript and Web Audio","offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"author":{"@type":"Person","name":"Brandon Diaz","url":"https://brndndiaz.dev"},"license":"https://www.gnu.org/licenses/agpl-3.0.html","image":"https://amp.brndndiaz.dev/og.png"}
 </script>
@@ -58,11 +58,14 @@ main{max-width:440px;margin:0 auto;min-height:100dvh;padding:calc(12px + env(saf
 .row{display:flex;justify-content:space-between;align-items:center}
 .grow{flex:1}
 .start{justify-content:center;gap:20px}
-.word{margin:0;font-size:120px;line-height:.85;font-weight:700;letter-spacing:-.05em}
-.fader svg,.start .fader{width:220px;height:20px}
+.brandmark{margin:0;display:flex;align-items:center;gap:20px;font-size:72px;font-weight:500;letter-spacing:-.03em;line-height:1}
+.brandmark .lampbig{height:68px;width:auto;display:block}
 .btn{height:52px;border-radius:14px;border:0;font-weight:700;font-size:17px;width:100%}
 .btn.a{background:var(--a);color:var(--ink)}.btn.fg{background:var(--fg);color:var(--ink)}.btn.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}
-.logo{font-size:20px;font-weight:700;letter-spacing:-.04em}
+.logo{display:inline-flex;align-items:center;gap:8px;font-size:20px;font-weight:500;letter-spacing:-.03em}
+.logo [data-lampmark]{display:inline-flex}
+.lampmark{height:20px;width:auto;display:block}
+.lampmark path{transition:fill-opacity .25s}
 .pill{font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;border-radius:6px;padding:3px 8px}
 .pill.a{background:var(--a);color:var(--ink)}
 .tabs{display:flex;gap:6px}

@@ -19,6 +19,7 @@ import { downloadAnalysis, downloadAudio, listCrate, newTrackId, removeTrack, up
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
 import { LISTEN_DELAY, RoomSession, type TrackRef } from "./room/session";
 import { serverNow } from "./sync/clock";
+import { lampSvg, setLamp } from "./ui/lamp";
 import { chooseFromDropbox, dropboxAvailable, preloadDropbox } from "./sources/dropbox";
 import { chooseFromDrive, driveAvailable, preloadDrive } from "./sources/gdrive";
 import { PALETTES, clock, drawJog, drawKnob, drawMeter, drawOverview, drawZoom, overviewImage } from "./ui/draw";
@@ -61,7 +62,8 @@ const deck = () => decks[cur];
 // ---------- where we are: home, a room as DJ, or a room as listener ----------
 let session: RoomSession | null = null;
 let roomKeys: RoomKeys | null = null;
-const LOGO_FADER = `<svg class="fader" viewBox="0 0 320 28" aria-hidden="true"><rect x="0" y="12" width="152" height="4" rx="2" fill="#FF7A3D"/><rect x="168" y="12" width="152" height="4" rx="2" fill="#4D7CFF"/><rect x="146" y="0" width="28" height="28" rx="6" fill="#EDEDEA"/><rect x="158" y="6" width="4" height="16" rx="2" fill="#15151A"/></svg>`;
+/** The lamp and the name, for the start screens. */
+const BRAND = `<h1 class="brandmark">${lampSvg("lampbig", "amp")}<span>amp</span></h1>`;
 const roomPath = /^\/r\/([A-Za-z0-9_-]{22})\/?$/.exec(location.pathname);
 
 if (roomPath && ROOM_ID.test(roomPath[1])) {
@@ -69,7 +71,7 @@ if (roomPath && ROOM_ID.test(roomPath[1])) {
   const secret = new URLSearchParams(location.hash.slice(1)).get("k");
   app.innerHTML = `
 <main class="start">
-  <h1 class="word">amp</h1>${LOGO_FADER}
+  ${BRAND}
   <p class="muted">${secret ? "you've got a DJ link: you'll play a deck in this room, back to back with the other DJ." : "you're invited to listen. you'll hear the room 1.5 s behind the DJs, in step with every other listener."}</p>
   <button type="button" class="btn ${secret ? "a" : "fg"}" id="go">${secret ? "step into the booth" : "listen"}</button>
   <p class="mono tiny muted" id="startNote"></p>
@@ -86,7 +88,7 @@ if (roomPath && ROOM_ID.test(roomPath[1])) {
   if (location.pathname !== "/") history.replaceState(null, "", "/");
   app.innerHTML = `
 <main class="start">
-  <h1 class="word">amp</h1>${LOGO_FADER}
+  ${BRAND}
   <p class="muted">two decks and a mixer on your phone, like a pair of CDJs. play alone, or open a room and go back to back with another DJ while people listen.</p>
   <button type="button" class="btn a" id="openRoom">open a room</button>
   <button type="button" class="btn ghost" id="alone">practice alone</button>
@@ -249,7 +251,7 @@ function buildScreen(): void {
   app.innerHTML = `
 <main class="deck" data-tab="DECK" data-cur="a" data-role="solo">
   <div class="top">
-    <div class="brand"><span class="logo">amp</span><button type="button" class="roomchip mono" id="roomChip" hidden></button></div>
+    <div class="brand"><span class="logo"><span data-lampmark>${lampSvg("lampmark", "amp: the lamp shows which deck is on air")}</span><span>amp</span></span><button type="button" class="roomchip mono" id="roomChip" hidden></button></div>
     <div class="deckswitch" role="group" aria-label="which deck the controls drive">
       <button type="button" class="ds a on" data-deck="a">A</button><button type="button" class="ds b" data-deck="b">B</button>
     </div>
@@ -932,6 +934,8 @@ function refresh(): void {
     lamp.textContent = air ? "● ON AIR" : "○ OFF AIR";
     lamp.classList.toggle("on", air);
   }
+  // The logo is the room's ON AIR lamp: each half lit while its deck is heard.
+  setLamp(document, { a: mixer.onAir("a") && decks.a.playing, b: mixer.onAir("b") && decks.b.playing });
   const lamp = $("#lamp");
   const air = mixer.onAir(cur) && deck().playing;
   lamp.textContent = air ? "● ON AIR" : "○ OFF AIR";
