@@ -145,7 +145,9 @@ main[data-cur=b] .top{--deck:var(--b);--deckInk:#FFFFFF}
 .knobs{display:flex;flex-direction:column;align-items:center;gap:8px}
 
 /* phone: one deck at a time, tabs */
-main[data-layout=phone] .top{display:grid;grid-template-columns:1fr auto;grid-template-areas:"logo switch" "tabs lamp";align-items:center}
+main[data-layout=phone] .top{display:grid;grid-template-columns:1fr auto auto;grid-template-areas:"logo logo switch" "tabs midi lamp";align-items:center}
+main[data-layout=phone] .top .brand{grid-area:logo}
+main[data-layout=phone] #midiChip{grid-area:midi;justify-self:end}
 main[data-layout=phone] .top .logo{grid-area:logo}
 main[data-layout=phone] .top .deckswitch{grid-area:switch;position:static}
 main[data-layout=phone] .top .tabs{grid-area:tabs}
@@ -310,6 +312,19 @@ main[data-layout=phone] .headtop .lamp{display:none}
 .sheetcard{width:100%;max-width:520px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:16px;display:flex;flex-direction:column;gap:12px}
 .linkrow{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:14px;padding:10px}
 .linkrow[hidden]{display:none}
+.midicard{max-height:calc(100dvh - 32px);overflow:auto;overscroll-behavior:contain}
+.mididevices{display:flex;flex-direction:column;gap:8px}
+.mididev{border:1px solid var(--line);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.mididev .row{display:flex;align-items:center;gap:8px}
+.learnlist{display:flex;flex-direction:column;gap:4px}
+.learnrow{display:grid;grid-template-columns:1fr auto auto auto;align-items:center;gap:8px;min-height:36px;padding:0 4px;border-radius:8px}
+.learnrow.busy{grid-template-columns:1fr auto auto;background:#202027;padding:6px 4px 8px}
+.learnrow.busy .hint{grid-column:1/-1;grid-row:2;color:var(--fg)}
+#midiConnect[hidden]{display:none}
+#midiChip{max-width:40vw;flex-shrink:0}
+#midiChip.icon{width:40px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+#midiChip.icon[hidden]{display:none}
+.mididev .linktext .small{white-space:normal;-webkit-user-select:none;user-select:none}
 .linktext{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .linktext .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-user-select:text;user-select:text}
 .mini.wide{width:auto;padding:0 10px}

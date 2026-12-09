@@ -13,7 +13,10 @@
 import { analyse, toAnalysisPcm } from "./analysis/client";
 import type { AnalysisResult } from "./analysis/types";
 import { DEMOS, renderDemo } from "./deck/demo";
-import { Deck, FRAMES_PER_SECOND, SECONDS_PER_TURN } from "./deck/engine";
+import { Deck } from "./deck/engine";
+import { Jog } from "./deck/jog";
+import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
+import type { Bind, Target } from "./midi/controllers";
 import { Mixer, type Ch, type ChannelState } from "./mix/mixer";
 import { downloadAnalysis, downloadAudio, listCrate, newTrackId, removeTrack, uploadTrack, TRACK_MAX, type CrateTrack } from "./room/crate";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
@@ -47,13 +50,12 @@ const loaded: Record<Ch, Track | null> = { a: null, b: null };
 const overviews: Record<Ch, ReturnType<typeof overviewImage> | null> = { a: null, b: null };
 let cur: Ch = "a";
 let tab: "DECK" | "MIX" | "BROWSE" = "DECK";
-const jogTouch: Record<Ch, "none" | "top" | "ring"> = { a: "none", b: "none" };
-/**
- * JOG MODE, as on a CDJ. CDJ (the default): the whole wheel nudges the tempo while
- * playing. VINYL: the top scratches (the record stops under the finger), the ring nudges.
- * Paused, both modes frame-search.
- */
-const jogMode: Record<Ch, "cdj" | "vinyl"> = { a: "cdj", b: "cdj" };
+/** Each deck's jog, shared by the wheel on screen and a controller's (app/deck/jog.ts). */
+let jogs: Record<Ch, Jog>;
+/** DJ controllers over MIDI (app/midi). */
+let midi: Midi | null = null;
+/** When a controller last moved the shared mixer: counts as a finger on it. */
+let midiMixerAt = -1e9;
 /** Inner part of the wheel that counts as the platter top in VINYL mode. */
 const TOP = 0.6;
 const other = (ch: Ch): Ch => (ch === "a" ? "b" : "a");
@@ -122,8 +124,10 @@ async function start(deferRoom = false): Promise<void> {
   mixer = new Mixer(ctx, { a: decks.a.out, b: decks.b.out });
   mixer.output.connect(ctx.destination); // the headphone mix (claude/amp.md, "Headphones")
   decks.a.onChange = decks.b.onChange = refresh;
+  jogs = { a: new Jog(() => decks.a), b: new Jog(() => decks.b) };
   buildScreen();
-  (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, loaded, serverNow, get cur() { return cur; }, get session() { return session; } };
+  if (Midi.supported()) { midi = new Midi(midiHost); midiChrome(); void midi.autoConnect(); }
+  (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, loaded, serverNow, get cur() { return cur; }, get session() { return session; }, get midi() { return midi; }, jogs };
   requestAnimationFrame(frame);
   if (roomKeys && !deferRoom) await joinRoom(false);
 }
@@ -136,7 +140,7 @@ async function joinRoom(justOpened: boolean): Promise<void> {
     mixer,
     trackOn: (ch) => (loaded[ch] ? { id: loaded[ch]!.id, name: loaded[ch]!.name } : null),
     loadRemote,
-    touchingMixer: () => mixerFingers > 0,
+    touchingMixer: () => mixerFingers > 0 || performance.now() - midiMixerAt < 300,
     changed: () => { refresh(); roomChrome(); },
     crateChanged: () => void refreshCrate(),
   });
@@ -197,6 +201,7 @@ function pickLayout(): Layout {
 // Logos are inline SVG (no <img>: touch rules). Dropbox glyph and Google Drive logo, used to name those sources.
 const DROPBOX_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M6 1.807L0 5.629l6 3.822 6.001-3.822L6 1.807zM18 1.807l-6 3.822 6 3.822 6-3.822-6-3.822zM0 13.274l6 3.822 6.001-3.822L6 9.452l-6 3.822zM18 9.452l-6 3.822 6 3.822 6-3.822-6-3.822zM6 18.371l6.001 3.822 6-3.822-6-3.822L6 18.371z"/></svg>`;
 const DRIVE_ICON = `<svg width="22" height="20" viewBox="0 0 87.3 78" aria-hidden="true"><path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/><path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/><path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/><path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/><path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/><path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/></svg>`;
+const CONTROLLER_ICON = `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true"><rect x="1" y="1" width="18" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="6" cy="7" r="2.6" fill="currentColor"/><circle cx="14" cy="7" r="2.6" fill="currentColor"/></svg>`;
 const PHONES_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="2.5" y="14" width="5" height="8" rx="1.5" fill="currentColor"/><rect x="16.5" y="14" width="5" height="8" rx="1.5" fill="currentColor"/></svg>`;
 
 function head(ch: Ch): string {
@@ -252,6 +257,7 @@ function buildScreen(): void {
 <main class="deck" data-tab="DECK" data-cur="a" data-role="solo">
   <div class="top">
     <div class="brand"><span class="logo"><span data-lampmark>${lampSvg("lampmark", "amp: the lamp shows which deck is on air")}</span><span>amp</span></span><button type="button" class="roomchip mono" id="roomChip" hidden></button></div>
+    <button type="button" class="roomchip mono" id="midiChip" hidden>CONTROLLER</button>
     <div class="deckswitch" role="group" aria-label="which deck the controls drive">
       <button type="button" class="ds a on" data-deck="a">A</button><button type="button" class="ds b" data-deck="b">B</button>
     </div>
@@ -310,6 +316,14 @@ function buildScreen(): void {
       <button type="button" class="btn ghost" id="leave">leave the room</button>
     </div>
   </div>
+  <div class="sheet" id="midiSheet" hidden role="dialog" aria-label="controller">
+    <div class="sheetcard midicard">
+      <div class="row"><span class="logo">controller</span><button type="button" class="mini" id="midiClose" aria-label="close">✕</button></div>
+      <p class="muted small" id="midiNote"></p>
+      <div id="midiDevices" class="mididevices"></div>
+      <button type="button" class="btn fg" id="midiConnect" hidden>connect a controller</button>
+    </div>
+  </div>
 </main>`;
 
   $$("[data-tab]").forEach((b) => press(b, () => { tab = b.dataset.tab as typeof tab; showTab(); }));
@@ -323,7 +337,7 @@ function buildScreen(): void {
     hold(inDeck(ch, "[data-cue]"), own(() => d().cueDown()), () => d().cueUp());
     press(inDeck(ch, "[data-play]"), own(() => d().playPause()));
     press(inDeck(ch, "[data-sync]"), own(() => sync(ch)));
-    press(inDeck(ch, "[data-vinyl]"), own(() => { jogMode[ch] = jogMode[ch] === "cdj" ? "vinyl" : "cdj"; refresh(); }));
+    press(inDeck(ch, "[data-vinyl]"), own(() => toggleVinyl(ch)));
     allInDeck(ch, "[data-hot]").forEach((b) => press(b, own(() => d().hotCue(Number(b.dataset.hot)))));
     allInDeck(ch, "[data-loop]").forEach((b) => press(b, own(() => d().toggleLoop(Number(b.dataset.loop)))));
     wireJog(inDeck<HTMLCanvasElement>(ch, "[data-jog]"), ch);
@@ -387,6 +401,12 @@ function buildScreen(): void {
   $$("[data-copy]").forEach((b) => b.addEventListener("click", () => void copyLink(b.dataset.copy as "dj" | "listen")));
   $$("[data-share]").forEach((b) => b.addEventListener("click", () => void shareLink(b.dataset.share as "dj" | "listen")));
   $("#leave").addEventListener("click", leaveRoom);
+  // Controller: asking for MIDI shows the browser's permission prompt, so these act on click.
+  $("#midiChip").addEventListener("click", () => { $("#midiSheet").hidden = false; midiChrome(); });
+  $("#midiClose").addEventListener("click", closeMidiSheet);
+  $("#midiSheet").addEventListener("click", (e) => { if (e.target === $("#midiSheet")) closeMidiSheet(); });
+  $("#midiConnect").addEventListener("click", () => void midi?.connect());
+  midiChrome();
   addEventListener("resize", applyLayout);
   addEventListener("orientationchange", applyLayout);
   applyLayout();
@@ -401,6 +421,7 @@ function applyLayout(): void {
   main.dataset.layout = layout;
   if (layout === "booth" && tab === "MIX") tab = "DECK"; // the mixer is always out in the booth
   $("#addFile").textContent = layout === "phone" ? "add a track from this phone" : "add a track from this device";
+  midiChrome();
   showTab();
 }
 
@@ -494,63 +515,48 @@ function wireDial(c: HTMLCanvasElement, get: () => number, set: (v: number) => v
   });
 }
 
-// ---------- jog: as on a CDJ (see jogMode) ----------
+// ---------- jog: as on a CDJ (app/deck/jog.ts) ----------
 function wireJog(c: HTMLCanvasElement, ch: Ch): void {
-  const d = () => decks[ch];
-  let lastAngle = 0, lastT = 0, idle = 0, frames = 0;
-  let action: "none" | "scratch" | "bend" | "search" = "none";
+  let lastAngle = 0, lastT = 0, active = false;
   const angleOf = (e: PointerEvent) => {
     const r = c.getBoundingClientRect();
     return Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2)));
   };
   c.addEventListener("pointerdown", (e) => {
-    if (!d().buf || !mine(ch)) return;
-    e.preventDefault();
-    capture(c, e);
+    if (!mine(ch)) return;
     const r = c.getBoundingClientRect();
     const radius = Math.min(r.width, r.height) / 2;
     const onTop = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2)) < radius * TOP;
-    jogTouch[ch] = onTop ? "top" : "ring";
+    if (!jogs[ch].down(onTop)) return;
+    e.preventDefault();
+    capture(c, e);
+    active = true;
     lastAngle = angleOf(e);
     lastT = performance.now();
-    frames = 0;
-    if (!d().playing) action = "search";                       // paused: frame search, both modes
-    else if (jogMode[ch] === "vinyl" && onTop) action = "scratch"; // VINYL top: the record stops under the finger
-    else action = "bend";                                        // CDJ mode, or the ring: nudge
-    if (action === "scratch") d().scratchStart();
   });
   c.addEventListener("pointermove", (e) => {
-    if (action === "none") return;
+    if (!active) return;
     const a = angleOf(e), now = performance.now();
     let da = a - lastAngle;
     if (da > Math.PI) da -= 2 * Math.PI;
     if (da < -Math.PI) da += 2 * Math.PI;
     const dt = Math.max(0.004, (now - lastT) / 1000);
     lastAngle = a; lastT = now;
-    const turns = da / (2 * Math.PI);
-    if (action === "scratch") d().scratchSpeed((turns * SECONDS_PER_TURN) / dt);
-    else if (action === "bend") d().setBend((turns / dt) * 0.1); // one turn a second = 10% faster
-    else {
-      frames += turns * SECONDS_PER_TURN * FRAMES_PER_SECOND;
-      const n = Math.trunc(frames);
-      if (n) { frames -= n; d().frameSearch(n); }
-    }
-    clearTimeout(idle);
-    idle = window.setTimeout(() => {
-      if (action === "scratch") d().scratchSpeed(0); // finger resting: the record stops
-      if (action === "bend") d().setBend(0);
-    }, 40);
+    jogs[ch].move(da / (2 * Math.PI), dt);
   });
   const release = () => {
-    if (action === "scratch") d().scratchEnd();
-    if (action === "bend") d().setBend(0);
-    action = "none";
-    jogTouch[ch] = "none";
-    clearTimeout(idle);
+    if (!active) return;
+    active = false;
+    jogs[ch].up();
   };
   c.addEventListener("pointerup", release);
   c.addEventListener("pointercancel", release);
   c.addEventListener("lostpointercapture", release);
+}
+
+function toggleVinyl(ch: Ch): void {
+  jogs[ch].mode = jogs[ch].mode === "cdj" ? "vinyl" : "cdj";
+  refresh();
 }
 
 function wireOverview(c: HTMLCanvasElement, ch: Ch): void {
@@ -904,10 +910,138 @@ function roomChrome(): void {
     const djs = s.peers.length;
     $("#listenStatus").textContent = state || (djs ? `LIVE · ${djs === 2 ? "back to back" : "1 DJ"} · ${crowd}` : "waiting for the DJs");
   }
+  midiChrome();
 }
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+// ---------- DJ controllers (app/midi) ----------
+// A controller plays exactly what the screen plays, with the same room rules.
+const listening = () => session?.role === "listen";
+const midiHost: MidiHost = {
+  press(ch, b, down) {
+    if (listening()) return;
+    if (b === "pfl") { if (down) { mixer.toggleCue(ch); refresh(); } return; }
+    const d = decks[ch];
+    if (b === "cue" && !down) { d.cueUp(); return; } // a release always lands
+    if (!mine(ch)) return;
+    if (b === "play") d.playPause();
+    else if (b === "cue") d.cueDown();
+    else if (b === "sync") sync(ch);
+    else if (b === "vinyl") toggleVinyl(ch);
+  },
+  hot(ch, i) { if (!listening() && mine(ch)) decks[ch].hotCue(i); },
+  loop(ch, beats) { if (!listening() && mine(ch)) decks[ch].toggleLoop(beats); },
+  jog: (ch) => jogs[ch],
+  value(t, ch) {
+    if (t === "tempo") return decks[ch!].pitch;
+    if (t === "xfader") return mixer.xfader;
+    if (t === "phonesMix") return mixer.phones.mix;
+    if (t === "phonesLevel") return mixer.phones.level;
+    return mixer.state[ch!][t];
+  },
+  set(t: Target, ch, v) {
+    if (listening()) return;
+    if (t === "tempo") { if (mine(ch!)) decks[ch!].setPitch(v); return; }
+    if (t === "phonesMix" || t === "phonesLevel") { mixer.setPhones(t === "phonesMix" ? "mix" : "level", v); return; }
+    if (!mixerOpen()) return;
+    if (t === "xfader") mixer.setX(v);
+    else mixer.set(ch!, t, v);
+    midiMixerAt = performance.now();
+    session?.mixerTouched();
+    refresh();
+  },
+  plays: (ch) => !listening() && mine(ch),
+  live: (ch) => (ch ? decks[ch].playing : decks.a.playing || decks.b.playing),
+  lit(b: Bind, padMode) {
+    if (b.k === "padmode" || b.k === "touch" || b.k === "wheel" || b.k === "abs") return false;
+    const d = decks[b.ch];
+    switch (b.k) {
+      case "button":
+        if (b.b === "play") return d.playing;
+        if (b.b === "cue") return !!d.buf && (d.busy || (!d.playing && Math.abs(d.position() - d.cue) < 0.02));
+        if (b.b === "pfl") return mixer.cue[b.ch];
+        if (b.b === "vinyl") return jogs[b.ch].mode === "vinyl";
+        return false;
+      case "hot": return d.hotCues[b.i] !== null;
+      case "loop": return d.loop?.beats === b.beats;
+      case "pad": return padMode === "hot" ? d.hotCues[b.i] !== null : d.loop?.beats === [1, 2, 4, 8][b.i];
+    }
+  },
+  changed: () => { midiChrome(); refresh(); },
+};
+
+/** Which controller's LEARN list is open in the sheet. */
+let midiOpen: string | null = null;
+
+function closeMidiSheet(): void {
+  midi?.cancelLearn();
+  $("#midiSheet").hidden = true;
+}
+
+const KNOWN_LIST = "Pioneer DJ DDJ-400, DDJ-FLX4 and DDJ-200, Numark Party Mix and DJ2GO2 Touch, and Hercules DJControl Inpulse 200 and 300";
+
+function midiChrome(): void {
+  const chip = document.querySelector<HTMLButtonElement>("#midiChip");
+  if (!chip) return;
+  // Web MIDI isn't on iPhone or in Safari: there, nothing to offer. Listeners have no controls.
+  if (!midi || listening()) { chip.hidden = true; $("#midiSheet").hidden = true; return; }
+  chip.hidden = false;
+  const m = midi;
+  const devs = m.devices;
+  const label = m.status === "on"
+    ? devs.length === 0 ? "NO CONTROLLER" : devs.length === 1 ? `● ${shortName(devs[0])}` : `● ${devs.length} CONTROLLERS`
+    : m.status === "asking" ? "CONTROLLER…" : m.status === "denied" ? "MIDI BLOCKED" : "CONTROLLER";
+  // A portrait phone has no room for words up there: the controller glyph, lit when one is connected.
+  if (layout === "phone") chip.innerHTML = CONTROLLER_ICON;
+  else chip.textContent = label;
+  chip.setAttribute("aria-label", `controller: ${label.replace("● ", "").toLowerCase()}`);
+  chip.classList.toggle("icon", layout === "phone");
+  chip.classList.toggle("live", m.status === "on" && devs.length > 0);
+  if ($("#midiSheet").hidden) return;
+
+  const room = session ? " in this room it plays your deck and the shared mixer, like the screen: your partner's deck doesn't answer it." : "";
+  $("#midiNote").textContent =
+    m.status === "denied" ? "the browser blocked MIDI for amp. allow MIDI devices in this site's settings, then tap connect again."
+    : m.status === "on" && devs.length === 0 ? "connected, but no controller is plugged in. plug one in over USB and it shows up here."
+    : m.status === "on" ? `amp knows the ${KNOWN_LIST}. anything else you can teach with LEARN.${room} sound and your headphone cue come out of this ${layout === "phone" ? "phone" : "device"}'s audio, not the controller's headphone socket.`
+    : `plug a DJ controller in over USB, then connect. amp knows the ${KNOWN_LIST}; anything else you can teach.${room}`;
+  $("#midiConnect").hidden = m.status === "on";
+
+  const learning = m.learning;
+  $("#midiDevices").innerHTML = devs.map((d) => {
+    const open = midiOpen === d.name;
+    const mapped = m.mapped(d.name);
+    const state = d.known ? `amp knows this one${d.taught ? ", plus what you taught it" : ""}.` : d.taught ? `taught on this device: ${mapped.size} controls.` : "amp doesn't know this one yet: teach it with LEARN.";
+    const rows = open ? LEARN_ROWS.map((r) => {
+      const busy = learning?.device === d.name && learning.row.key === r.key;
+      const hint = busy ? (r.jog ? `turn it once round, clockwise · ${Math.abs(learning!.ticks)} ticks` : "move it now…") : mapped.has(r.key) ? "SET" : "—";
+      const btns = busy
+        ? (r.jog ? `<button type="button" class="mini wide" data-jogdone ${learning!.first ? "" : "disabled"}>DONE</button>` : "") + `<button type="button" class="mini wide" data-learncancel>CANCEL</button>`
+        : `<button type="button" class="mini wide" data-learn="${r.key}">LEARN</button>`;
+      return `<div class="learnrow${busy ? " busy" : ""}"><span class="mono small">${r.label}</span><span class="mono tiny muted hint">${escapeHtml(hint)}</span>${btns}</div>`;
+    }).join("") : "";
+    return `<div class="mididev" data-dev="${escapeHtml(d.name)}">
+      <div class="row"><div class="linktext"><span class="mono small">${escapeHtml(d.known?.name ?? d.name)}</span><span class="muted small">${state}</span></div>
+      <button type="button" class="mini wide" data-learnopen>${open ? "CLOSE" : "LEARN"}</button></div>
+      ${open ? `<div class="learnlist">${rows}</div>${d.taught ? `<button type="button" class="btn ghost" data-forget>forget what I taught it</button>` : ""}` : ""}
+    </div>`;
+  }).join("");
+  $$<HTMLElement>("#midiDevices .mididev").forEach((el) => {
+    const name = devs.find((d) => d.name === el.dataset.dev)?.name;
+    if (!name) return;
+    el.querySelectorAll<HTMLElement>("[data-learnopen]").forEach((b) => press(b, () => { m.cancelLearn(); midiOpen = midiOpen === name ? null : name; midiChrome(); }));
+    el.querySelectorAll<HTMLElement>("[data-learn]").forEach((b) => press(b, () => m.startLearn(name, LEARN_ROWS.find((r) => r.key === b.dataset.learn)!)));
+    el.querySelectorAll<HTMLElement>("[data-learncancel]").forEach((b) => press(b, () => m.cancelLearn()));
+    el.querySelectorAll<HTMLElement>("[data-jogdone]").forEach((b) => press(b, () => m.finishJog()));
+    el.querySelectorAll<HTMLElement>("[data-forget]").forEach((b) => press(b, () => m.forget(name)));
+  });
+}
+
+function shortName(d: { name: string; known: { name: string } | null }): string {
+  return (d.known?.name ?? d.name).replace(/^(Pioneer DJ|Numark|Hercules DJControl)\s+/i, "").slice(0, 18).toUpperCase();
 }
 
 // ---------- text and states on change; canvases every frame ----------
@@ -927,8 +1061,8 @@ function refresh(): void {
     const fader = inDeck(ch, "[data-tempo]"), knob = fader.querySelector<HTMLElement>(".knob")!;
     knob.style.top = `${12 + ((d.pitch / 8 + 1) / 2) * (fader.clientHeight - 24) - 11}px`;
     const vinyl = inDeck(ch, "[data-vinyl]");
-    vinyl.classList.toggle("on", jogMode[ch] === "vinyl");
-    vinyl.setAttribute("aria-pressed", String(jogMode[ch] === "vinyl"));
+    vinyl.classList.toggle("on", jogs[ch].mode === "vinyl");
+    vinyl.setAttribute("aria-pressed", String(jogs[ch].mode === "vinyl"));
     const air = mixer.onAir(ch) && d.playing;
     const lamp = inDeck(ch, "[data-lamp]");
     lamp.textContent = air ? "● ON AIR" : "○ OFF AIR";
@@ -959,6 +1093,7 @@ function refresh(): void {
 let lastSize = "";
 function frame(): void {
   session?.frame();
+  midi?.updateLeds();
   if (decks) {
     // After a rotation or resize, fader knobs need placing again.
     const size = `${innerWidth}x${innerHeight}:${layout}:${tab}`;
@@ -977,7 +1112,7 @@ function frame(): void {
       const pos = d.position();
       inDeck(ch, "[data-times]").textContent = d.buf ? `${clock(pos)}  -${clock(Math.max(0, d.duration - pos))}` : "--:--  --:--";
       const jog = inDeck<HTMLCanvasElement>(ch, "[data-jog]");
-      if (shown(jog)) drawJog(jog, d, jogTouch[ch], PALETTES[ch].accent, jogMode[ch], TOP);
+      if (shown(jog)) drawJog(jog, d, jogs[ch].touch, PALETTES[ch].accent, jogs[ch].mode, TOP);
     }
     const zoom = $<HTMLCanvasElement>("#zoom");
     if (shown(zoom)) {
