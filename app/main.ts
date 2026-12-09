@@ -382,7 +382,7 @@ function buildScreen(): void {
       </div>
     </div>
     <p class="muted small" id="browseNote"></p>
-    <div class="cols mono tiny muted" role="group" aria-label="sort tracks"><span></span><button type="button" class="sorth" data-sort="title">TRACK</button><button type="button" class="sorth num" data-sort="bpm">BPM</button><button type="button" class="sorth num" data-sort="key">KEY</button><button type="button" class="sorth num" data-sort="time">TIME</button><span></span></div>
+    <div class="cols mono tiny muted" role="group" aria-label="sort tracks"><span></span><button type="button" class="sorth" data-sort="title">TITLE</button><button type="button" class="sorth col" data-sort="artist">ARTIST</button><button type="button" class="sorth col" data-sort="album">ALBUM</button><button type="button" class="sorth num" data-sort="bpm">BPM</button><button type="button" class="sorth num" data-sort="key">KEY</button><button type="button" class="sorth num" data-sort="time">TIME</button><span></span></div>
     <div id="list" class="list"></div>
     <input type="file" id="file" accept="audio/*" multiple hidden>
     <input type="file" id="folderInput" multiple webkitdirectory hidden>
@@ -1573,7 +1573,7 @@ const rowBpm = (t: Track) => (t.analysis?.grid ? t.analysis.grid.bpm : t.tagBpm 
 const rowKey = (t: Track) => t.tagKey ?? t.analysis?.key.code ?? t.crate?.key ?? "";
 /** Camelot order: 1A 1B 2A 2B … 12B, so keys that mix sit together. */
 const keyRank = (k: string) => { const m = /^(\d{1,2})([AB])$/i.exec(k); return m ? Number(m[1]) * 2 + (m[2].toUpperCase() === "B" ? 1 : 0) : 0; };
-type SortKey = "title" | "bpm" | "key" | "time" | "";
+type SortKey = "title" | "artist" | "album" | "bpm" | "key" | "time" | "";
 let sortBy: { by: SortKey; dir: 1 | -1 } = (() => {
   try { const v = JSON.parse(localStorage.getItem("amp.sort") ?? ""); if (v && "by" in v) return v; } catch { /* none yet */ }
   return { by: "", dir: 1 };
@@ -1586,6 +1586,16 @@ function sortOn(by: SortKey): void {
 }
 function sortCompare(a: Track, b: Track, label: (t: Track) => { title: string; artist: string }): number {
   if (!sortBy.by) return 0;
+  if (sortBy.by === "artist" || sortBy.by === "album") {
+    // By artist: then album, then title. By album: then artist, then title. Blank ones last.
+    const l = (t: Track) => label(t);
+    const first = (t: Track) => (sortBy.by === "artist" ? l(t).artist : t.album ?? "").toLowerCase();
+    const second = (t: Track) => (sortBy.by === "artist" ? t.album ?? "" : l(t).artist).toLowerCase();
+    const x = first(a), y = first(b);
+    if (!x && y) return 1;
+    if (x && !y) return -1;
+    return (naturally.compare(x, y) || naturally.compare(second(a), second(b)) || naturally.compare(l(a).title, l(b).title)) * sortBy.dir;
+  }
   const v = (t: Track): string | number => sortBy.by === "title" ? label(t).title.toLowerCase() : sortBy.by === "bpm" ? rowBpm(t) : sortBy.by === "key" ? keyRank(rowKey(t)) : durationOf(t);
   const x = v(a), y = v(b);
   // Tracks without the value (not analysed yet) always go last.
@@ -1626,6 +1636,9 @@ function renderList(): void {
     const dur = durationOf(t);
     const where = t.crate ? `played by ${t.crate.by ? "DJ " + t.crate.by.toUpperCase() : "a DJ"}` : artist || t.path || t.source;
     const sub = t.status ? `<span class="status">${escapeHtml(t.status)}</span>` : escapeHtml(where) + (current(a) && a?.grid?.unsure ? ' <span class="status">· check grid</span>' : "");
+    // Wide screens: artist and album get their own columns; the line under the title says where the file is.
+    const subWide = t.status ? sub : escapeHtml(t.crate ? where : t.path || t.source) + (current(a) && a?.grid?.unsure ? ' <span class="status">· check grid</span>' : "");
+    const cell = (v: string | undefined) => `<span class="col">${v ? escapeHtml(v) : '<span class="none">–</span>'}</span>`;
     // Whole BPMs as whole numbers, others to one decimal; nothing yet is a quiet dash, not a placeholder in full white.
     const bpmText = bpm ? (Math.abs(bpm - Math.round(bpm)) < 0.05 ? String(Math.round(bpm)) : bpm.toFixed(1)) : "";
     const none = queued(t) ? `<span class="none pending" title="being analysed">···</span>` : `<span class="none">–</span>`;
@@ -1640,7 +1653,7 @@ function renderList(): void {
     const remove = !on.length && !t.status.startsWith("sending") && (t.crate || !t.id.startsWith("c:"))
       ? `<button type="button" class="mini rm" data-remove="${t.id}" aria-label="${t.crate ? "remove from the room" : "remove from amp"}">✕</button>` : `<span class="rm"></span>`;
     const cover = t.cover ? `<div class="cover" style="background-image:url('${t.cover}')"></div>` : `<div class="cover">${NOTE_ICON}</div>`;
-    return `<div class="item" data-id="${t.id}">${cover}<div class="meta"><div class="name">${escapeHtml(title)}</div><div class="sub small muted">${sub}<span class="inline mono"> · ${nums}</span></div></div>`
+    return `<div class="item" data-id="${t.id}">${cover}<div class="meta"><div class="name">${escapeHtml(title)}</div><div class="sub small muted narrow">${sub}<span class="inline mono"> · ${nums}</span></div><div class="sub small muted wide">${subWide}</div></div>${cell(artist)}${cell(t.album)}`
       + `<span class="num mono">${bpmText || none}</span><span class="num mono key">${key ? `<span class="keychip" style="--k:${keyColor(key) ?? "var(--fg)"}">${escapeHtml(key)}</span>` : none}</span><span class="num mono">${dur ? clock(dur) : none}</span>`
       + `<div class="acts">${actions}${remove}</div></div>`;
   };

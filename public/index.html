@@ -114,9 +114,9 @@ main[data-layout=phone] .acctchip,main[data-role=listen] :is(.acctchip,#keysChip
 .loopbtn{height:36px;border-radius:10px;border:1px solid var(--line);background:transparent;font-family:'JetBrains Mono',monospace;font-size:12px}
 .loopbtn.on{background:var(--fg);color:var(--ink);border-color:var(--fg);font-weight:700}
 .list{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
-.item{display:grid;grid-template-columns:44px minmax(0,1fr) 64px 44px 52px var(--acts,216px);align-items:center;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line)}
+.item{display:grid;grid-template-columns:44px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px var(--acts,216px);align-items:center;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line)}
 .item.folder{grid-template-columns:minmax(0,1fr) auto auto}
-.cols{display:grid;grid-template-columns:44px minmax(0,1fr) 64px 44px 52px var(--acts,216px);gap:12px;padding:0 2px 4px;letter-spacing:.06em;border-bottom:1px solid var(--line)}
+.cols{display:grid;grid-template-columns:44px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px var(--acts,216px);gap:12px;padding:0 2px 4px;letter-spacing:.06em;border-bottom:1px solid var(--line)}
 .cover{width:44px;height:44px;border-radius:6px;background:#202027 center/cover no-repeat;display:flex;align-items:center;justify-content:center;color:var(--muted)}
 .num{text-align:right;font-size:13px;font-variant-numeric:tabular-nums}
 .key{color:var(--fg)}
@@ -315,7 +315,7 @@ main[data-one="1"] .add{height:40px;width:auto;flex-direction:row;gap:6px;paddin
 main[data-one="1"] .add svg{height:16px}
 main[data-one="1"] .item{padding:5px 2px}
 main[data-one="1"] .cover{width:38px;height:38px}
-main[data-one="1"] .item,main[data-one="1"] .cols{grid-template-columns:38px minmax(0,1fr) 64px 44px 52px var(--acts,216px)}
+main[data-one="1"] .item,main[data-one="1"] .cols{grid-template-columns:38px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px var(--acts,216px)}
 main[data-one="1"] .slot{height:34px}
 main[data-one="1"] .rm{height:34px}
 
@@ -398,7 +398,8 @@ main[data-layout=phone] .add{width:auto;height:48px}
 main[data-layout=phone] .searchbox{flex:none;height:48px}
 main[data-layout=phone] .cols{display:none}
 main[data-layout=phone] .item{grid-template-columns:44px minmax(0,1fr) auto}
-main[data-layout=phone] .item>.num{display:none}
+main[data-layout=phone] .item>:is(.num,.col){display:none}
+main[data-layout=phone] .sub.wide,main:not([data-layout=phone]) .sub.narrow{display:none}
 main[data-layout=phone] .sub .inline{display:inline}
 main[data-layout=phone] .acts{min-width:0}
 main[data-layout=phone] .item{--acts:auto}
@@ -450,6 +451,8 @@ main[data-layout=phone] .headtop .lamp{display:none}
 }
 .sorth{all:unset;cursor:pointer;font:inherit;letter-spacing:inherit;color:var(--muted);white-space:nowrap}
 .sorth.num{text-align:right}
+.item>.col{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.item>.col:nth-of-type(1){color:var(--fg)}
 .sorth:hover,.sorth.on{color:var(--fg)}
 .sorth.on::after{content:" " attr(data-dir);font-size:8px}
 .sorth:focus-visible{outline:1px solid var(--fg);outline-offset:3px;border-radius:3px}
