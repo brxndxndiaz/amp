@@ -89,6 +89,7 @@ body:has(main.deck) .legal{display:none}
 main[data-layout=phone] .acctchip,main[data-role=listen] :is(.acctchip,#keysChip){display:none!important}
 .linkbtn{all:unset;cursor:pointer;color:var(--fg);text-decoration:underline;text-underline-offset:3px}
 .gridbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0 2px}
+.gridbar[hidden]{display:none}
 .gridbar.off{opacity:.4;pointer-events:none}
 .gb{height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--fg);font:700 11px 'JetBrains Mono',monospace;cursor:pointer;touch-action:none}
 .gb:active{background:var(--fg);color:var(--ink)}
