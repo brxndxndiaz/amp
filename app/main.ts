@@ -355,6 +355,7 @@ function buildScreen(): void {
   <div class="top">
     <div class="brand"><span class="logo"><span data-lampmark>${lampSvg("lampmark", "amp: the lamp shows which deck is on air")}</span><span>amp</span></span><button type="button" class="roomchip mono" id="roomChip" hidden></button></div>
     <button type="button" class="roomchip mono" id="midiChip" hidden>CONTROLLER</button>
+    <button type="button" class="roomchip mono updatechip" id="updateChip" hidden title="a newer amp is out: reload to get it">NEW VERSION · RELOAD</button>
     <button type="button" class="roomchip mono" id="chatChip" hidden>CHAT</button>
     <button type="button" class="roomchip mono" id="keysChip" aria-label="keyboard shortcuts" title="keyboard shortcuts (?)">KEYS</button>
     <button type="button" class="acctchip" id="accountChip" aria-label="your account: sign in or out"><span class="avatar" data-avatar hidden></span><span class="mono" data-acctname>SIGN IN</span></button>
@@ -467,6 +468,7 @@ function buildScreen(): void {
   wireZoom();
   wireKeys();
   wireSocial();
+  watchForUpdates();
   $$("[data-deck]").forEach((b) => press(b, () => selectDeck(b.dataset.deck as Ch)));
   for (const ch of ["a", "b"] as Ch[]) {
     const d = () => decks[ch];
@@ -1249,6 +1251,27 @@ function applyRekordbox(t: Track): boolean {
     remember(t);
   }
   return true;
+}
+
+// ---------- a newer amp ----------
+// A page left open keeps running the old code. Every few minutes (and on coming
+// back to the tab) amp asks whether app.js changed, and if so offers a reload:
+// a chip, never on its own, because a DJ may be mid-mix.
+function watchForUpdates(): void {
+  let first = "";
+  const check = async () => {
+    try {
+      const r = await fetch("/app.js", { method: "HEAD", cache: "no-store" });
+      const tag = r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
+      if (!tag) return;
+      if (!first) { first = tag; return; }
+      if (tag !== first) document.querySelector<HTMLElement>("#updateChip")!.hidden = false;
+    } catch { /* offline */ }
+  };
+  void check();
+  setInterval(check, 5 * 60_000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) void check(); });
+  $("#updateChip").addEventListener("click", () => location.reload());
 }
 
 // ---------- the room's chat, reactions, now playing and tracklist ----------
