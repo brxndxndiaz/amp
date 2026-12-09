@@ -36,6 +36,8 @@ export interface MidiHost {
   lit(b: Bind, padMode: "hot" | "loop"): boolean;
   /** Devices or status changed. */
   changed(): void;
+  /** A short note on a deck (a fader waiting to be picked up). */
+  hint(ch: Ch, text: string): void;
 }
 
 /** Everything LEARN can teach, in the order the sheet lists it. */
@@ -286,7 +288,13 @@ export class Midi {
       if (silent || near || crossed) st.picked = true;
     }
     st.lastHw = v;
-    if (!st.picked) return;
+    if (!st.picked) {
+      // Say so, or a fader that waits to be picked up looks broken.
+      if (b.ch && isDeckTarget(b.t)) {
+        h.hint(b.ch, `tempo fader: slide it toward ${v < curV ? "+" : "−"} until it meets the deck's tempo`);
+      }
+      return;
+    }
     h.set(b.t, b.ch, toAmp(b.t, v));
     st.lastSet = h.value(b.t, b.ch);
   }

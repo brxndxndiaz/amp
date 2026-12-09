@@ -159,11 +159,59 @@ if (roomPath && ROOM_ID.test(roomPath[1])) {
   }, { once: true });
 }
 
+// ---------- where the sound comes out ----------
+// A USB controller usually becomes the computer's speaker when it's plugged in, so the mix
+// goes to its master socket. amp can play through any output instead (the laptop's own
+// speakers, say). Chrome and Edge name the outputs only once the microphone was allowed:
+// amp asks for it, closes it at once and never records; Firefox has its own picker.
+const SINK_KEY = "amp.sink";
+type SinkCtx = AudioContext & { setSinkId?: (id: string) => Promise<void>; sinkId?: string };
+const sinkSupported = () => typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
+function savedSink(): { id: string; label: string } | null {
+  try { return JSON.parse(localStorage.getItem(SINK_KEY) || "null"); } catch { return null; }
+}
+async function useSink(id: string, label: string): Promise<boolean> {
+  const c = ctx as SinkCtx;
+  if (!c?.setSinkId) return false;
+  try {
+    await c.setSinkId(id);
+    try { localStorage.setItem(SINK_KEY, JSON.stringify({ id, label })); } catch { /* private window */ }
+    $("#sinkName").textContent = label || "this computer's sound setting";
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function pickSink(): Promise<void> {
+  if (!ctx) unlockAudio();
+  const md = navigator.mediaDevices as MediaDevices & { selectAudioOutput?: () => Promise<MediaDeviceInfo> };
+  const list = $("#sinkList");
+  if (md.selectAudioOutput) {
+    try { const d = await md.selectAudioOutput(); await useSink(d.deviceId, d.label); } catch { /* closed the picker */ }
+    return;
+  }
+  let outs = (await md.enumerateDevices()).filter((d) => d.kind === "audiooutput");
+  if (!outs.some((d) => d.label)) {
+    try { (await md.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); } catch { /* declined: default only */ }
+    outs = (await md.enumerateDevices()).filter((d) => d.kind === "audiooutput");
+  }
+  const cur = (ctx as SinkCtx).sinkId ?? "";
+  list.innerHTML = [{ deviceId: "", label: "this computer's sound setting" }, ...outs.filter((d) => d.deviceId && d.deviceId !== "default")]
+    .map((d) => `<button type="button" class="mini wide sink${d.deviceId === cur ? " on" : ""}" data-sink="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || "an output")}</button>`).join("");
+  list.querySelectorAll<HTMLElement>("[data-sink]").forEach((b) => press(b, async () => {
+    if (await useSink(b.dataset.sink!, b.dataset.sink ? b.textContent ?? "" : "")) {
+      list.querySelectorAll(".sink").forEach((x) => x.classList.toggle("on", x === b));
+    }
+  }));
+}
+
 /** Inside the tap itself: create and resume the audio context, and keep iOS from muting it. */
 function unlockAudio(): void {
   if (ctx) return;
   ctx = new AudioContext({ latencyHint: "interactive" });
   void ctx.resume();
+  const sink = savedSink();
+  if (sink?.id) void useSink(sink.id, sink.label).then((ok) => { if (!ok) try { localStorage.removeItem(SINK_KEY); } catch { /* */ } });
   keepAudioAwake();
   // A locked screen or a hidden tab suspends audio (iOS can leave it "interrupted"): pick it up again on return.
   const wake = () => { if (!document.hidden && ctx.state !== "running" && ctx.state !== "closed") void ctx.resume(); };
@@ -466,6 +514,12 @@ function buildScreen(): void {
       <p class="muted small" id="midiNote"></p>
       <div id="midiDevices" class="mididevices"></div>
       <button type="button" class="btn fg" id="midiConnect" hidden>connect a controller</button>
+      <div class="soundout" id="soundOut" hidden>
+        <div class="row"><span class="mono small">SOUND OUT</span><span class="muted small" id="sinkName">this computer's sound setting</span></div>
+        <p class="muted small" id="sinkNote">plugging in a controller can make it the computer's speaker. no headphones on it? play amp through the laptop instead.</p>
+        <div id="sinkList" class="sinklist"></div>
+        <button type="button" class="btn ghost" id="sinkPick">choose where amp plays</button>
+      </div>
     </div>
   </div>
 </main>`;
@@ -602,6 +656,7 @@ function buildScreen(): void {
   $("#midiClose").addEventListener("click", closeMidiSheet);
   $("#midiSheet").addEventListener("click", (e) => { if (e.target === $("#midiSheet")) closeMidiSheet(); });
   $("#midiConnect").addEventListener("click", () => void midi?.connect());
+  $("#sinkPick").addEventListener("click", () => void pickSink());
   const openAccount = () => { $("#accountSheet").hidden = false; void accountChrome(); };
   $("#accountBtn").addEventListener("click", openAccount);
   $("#accountChip").addEventListener("click", openAccount);
@@ -863,6 +918,8 @@ function phaseMs(): number | null {
 }
 
 /** Match this deck's tempo to the other deck, then line its beat up with theirs. */
+const hintAt: Partial<Record<Ch, number>> = {};
+
 function sync(ch: Ch = cur): void {
   const me = decks[ch], them = decks[other(ch)];
   if (!me.grid || !them.grid || !them.buf) return;
@@ -2403,6 +2460,12 @@ const midiHost: MidiHost = {
     refresh();
   },
   plays: (ch) => !listening() && mine(ch),
+  hint: (ch, text) => {
+    const now = performance.now();
+    if (now - (hintAt[ch] ?? 0) < 1500) return;
+    hintAt[ch] = now;
+    flashDeck(ch, text);
+  },
   live: (ch) => (ch ? decks[ch].playing : decks.a.playing || decks.b.playing),
   lit(b: Bind, padMode) {
     if (b.k === "padmode" || b.k === "touch" || b.k === "wheel" || b.k === "abs") return false;
@@ -2458,6 +2521,7 @@ function midiChrome(): void {
     : m.status === "on" ? `amp knows the ${KNOWN_LIST}. anything else you can teach with LEARN.${room} sound and your headphone cue come out of this ${layout === "phone" ? "phone" : "device"}'s audio, not the controller's headphone socket.`
     : `plug a DJ controller in over USB, then connect. amp knows the ${KNOWN_LIST}; anything else you can teach.${room}`;
   $("#midiConnect").hidden = m.status === "on";
+  $("#soundOut").hidden = !sinkSupported();
 
   const learning = m.learning;
   $("#midiDevices").innerHTML = devs.map((d) => {
