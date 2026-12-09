@@ -128,6 +128,11 @@ export class Deck {
     this.onChange();
   }
 
+  /** Speed the tempo fader sets, without the jog's nudge (drawing uses it, so a nudge doesn't rescale the screen). */
+  get tempoRate(): number {
+    return 1 + this.pitch / 100;
+  }
+
   /** Speed the fader and jog ask for, 1 = original tempo. */
   get rate(): number {
     return (1 + this.pitch / 100) * (1 + this.bend);

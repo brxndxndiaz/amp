@@ -48,8 +48,9 @@ export function drawZoom(c: HTMLCanvasElement, lanes: Lane[]): void {
   const mid = Math.round(w / 2);
   const lead = lanes[0].deck;
   const beat = lead.grid ? 60 / lead.grid.bpm : 0.5;
-  // Seconds of real time across the screen: 8 beats at the lead deck's current speed.
-  const realSpan = (BEATS_ACROSS * beat) / Math.max(0.5, lead.rate);
+  // Seconds of real time across the screen: 8 beats at the lead deck's tempo. The tempo
+  // fader's speed, not the jog's nudge: nudging one deck must not stretch the other's waveform.
+  const realSpan = (BEATS_ACROSS * beat) / Math.max(0.5, lead.tempoRate);
   let y = 0;
   lanes.forEach((lane, i) => {
     const lh = Math.round(h * lane.weight);
@@ -75,7 +76,7 @@ function drawLane(g: CanvasRenderingContext2D, lane: Lane, x0: number, y0: numbe
   }
   const pos = deck.position();
   // Track seconds per pixel: real time scaled by this deck's own speed.
-  const secPerPx = (realSpan * Math.max(0.01, deck.rate)) / w;
+  const secPerPx = (realSpan * Math.max(0.01, deck.tempoRate)) / w;
   const span = secPerPx * w;
   const cy = y0 + h / 2, amp = (h / 2) * 0.9;
 

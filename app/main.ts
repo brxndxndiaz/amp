@@ -377,7 +377,7 @@ function buildScreen(): void {
       </div>
     </div>
     <p class="muted small" id="browseNote"></p>
-    <div class="cols mono tiny muted" aria-hidden="true"><span></span><span>TRACK</span><span class="num">BPM</span><span class="num">KEY</span><span class="num">TIME</span><span></span></div>
+    <div class="cols mono tiny muted" role="group" aria-label="sort tracks"><span></span><button type="button" class="sorth" data-sort="title">TRACK</button><button type="button" class="sorth num" data-sort="bpm">BPM</button><button type="button" class="sorth num" data-sort="key">KEY</button><button type="button" class="sorth num" data-sort="time">TIME</button><span></span></div>
     <div id="list" class="list"></div>
     <input type="file" id="file" accept="audio/*" multiple hidden>
     <input type="file" id="folderInput" multiple webkitdirectory hidden>
@@ -472,6 +472,7 @@ function buildScreen(): void {
     btn.addEventListener("click", () => chooseFromDrive((f) => addPicked(f, "Google Drive")));
   }
   $<HTMLInputElement>("#search").addEventListener("input", () => renderList());
+  $$<HTMLElement>(".sorth").forEach((h) => h.addEventListener("click", () => sortOn(h.dataset.sort as SortKey)));
   // The list: one handler for every row (a folder can list hundreds).
   const list = $("#list");
   list.addEventListener("pointerdown", (e) => {
@@ -609,7 +610,7 @@ function wireZoom(): void {
     const now = performance.now(), dt = Math.max(0.004, (now - lastT) / 1000);
     const beat = lead.grid ? 60 / lead.grid.bpm : 0.5;
     // Seconds of this deck's track across the whole width, as drawZoom lays it out.
-    const span = ((8 * beat) / Math.max(0.5, lead.rate)) * d.rate;
+    const span = ((8 * beat) / Math.max(0.5, lead.tempoRate)) * d.tempoRate;
     const seconds = (-(e.clientX - lastX) / c.getBoundingClientRect().width) * span;
     lastX = e.clientX; lastT = now;
     jogs[ch].move(seconds / SECONDS_PER_TURN, dt);
@@ -746,11 +747,28 @@ function wireOverview(c: HTMLCanvasElement, ch: Ch): void {
 
 // ---------- sync and phase ----------
 /** Where a deck is within its beat, 0..1, and how long its beat lasts in real time. */
-function beatPhase(d: Deck): { phase: number; beatSec: number } | null {
+function beatPhase(d: Deck): { phase: number; beats: number; beatSec: number } | null {
   if (!d.buf || !d.grid) return null;
   const beat = 60 / d.grid.bpm;
   const x = (d.position() - d.grid.first) / beat;
-  return { phase: x - Math.floor(x), beatSec: beat / d.rate };
+  return { phase: x - Math.floor(x), beats: x, beatSec: beat / d.rate };
+}
+
+const tempoOf = (d: Deck) => (d.grid ? d.grid.bpm * (1 + d.pitch / 100) : 0);
+/**
+ * Half time and double time: a 162 track against an 81 or a 98 against a 196 are
+ * in step when every beat of one lands on every other beat of the other. The
+ * ratio (1, 2 or ½) of this deck's beats to the other's that's closest to how they play now.
+ */
+function beatRatio(me: Deck, them: Deck): number {
+  const m = tempoOf(me), t = tempoOf(them);
+  if (!m || !t) return 1;
+  return [1, 2, 0.5].reduce((best, r) => (Math.abs(Math.log(m / (t * r))) < Math.abs(Math.log(m / (t * best))) ? r : best), 1);
+}
+/** The other deck's place in the bar, counted in this deck's beats (0..1). */
+function theirPhase(b: { beats: number }, r: number): number {
+  const x = b.beats * r;
+  return x - Math.floor(x);
 }
 
 /** How far the other deck's beat is from this deck's, in ms (positive = other is late). */
@@ -759,7 +777,7 @@ function phaseMs(): number | null {
   if (!me.playing || !them.playing) return null;
   const a = beatPhase(me), b = beatPhase(them);
   if (!a || !b) return null;
-  let d = a.phase - b.phase;
+  let d = a.phase - theirPhase(b, beatRatio(me, them));
   if (d > 0.5) d -= 1;
   if (d < -0.5) d += 1;
   return d * a.beatSec * 1000;
@@ -769,13 +787,15 @@ function phaseMs(): number | null {
 function sync(ch: Ch = cur): void {
   const me = decks[ch], them = decks[other(ch)];
   if (!me.grid || !them.grid || !them.buf) return;
-  const target = them.grid.bpm * (1 + them.pitch / 100);
-  const pct = (target / me.grid.bpm - 1) * 100;
-  if (Math.abs(pct) > 8) return; // out of the fader's range: a CDJ can't either
-  me.setPitch(Math.round(pct * 100) / 100);
+  // Their tempo, or double or half of it (half time / double time): whichever the fader reaches with the least change.
+  const theirs = tempoOf(them);
+  const options = [1, 2, 0.5].map((r) => ({ r, pct: ((theirs * r) / me.grid!.bpm - 1) * 100 })).filter((o) => Math.abs(o.pct) <= 8);
+  if (!options.length) { flashDeck(ch, `${Math.round(me.grid.bpm)} and ${Math.round(theirs)} BPM are too far apart to sync`); return; }
+  const best = options.reduce((a, b) => (Math.abs(b.pct) < Math.abs(a.pct) ? b : a));
+  me.setPitch(Math.round(best.pct * 100) / 100);
   if (me.playing && them.playing) {
     const a = beatPhase(me)!, b = beatPhase(them)!;
-    let d = b.phase - a.phase;
+    let d = theirPhase(b, best.r) - a.phase;
     if (d > 0.5) d -= 1;
     if (d < -0.5) d += 1;
     me.jump(me.position() + d * (60 / me.grid.bpm));
@@ -1024,6 +1044,14 @@ async function afterSignIn(credential: string | { accessToken: string }): Promis
   accountBadge();
   void accountChrome();
   void homeAccount();
+}
+
+/** A short note in place of a deck's track title (why SYNC didn't, say). */
+const deckNotes: Partial<Record<Ch, { text: string; until: number }>> = {};
+function flashDeck(ch: Ch, text: string): void {
+  deckNotes[ch] = { text, until: performance.now() + 3500 };
+  refresh();
+  setTimeout(refresh, 3600);
 }
 
 function flashNote(note: string): void {
@@ -1497,6 +1525,34 @@ function listAction(b: HTMLElement): void {
   }
 }
 
+// ---------- sorting the list ----------
+// BPM as the deck's beat grid has it; the key a DJ's own tools wrote in the file, else amp's.
+const rowBpm = (t: Track) => (t.analysis?.grid ? t.analysis.grid.bpm : t.tagBpm ?? t.crate?.bpm ?? 0);
+const rowKey = (t: Track) => t.tagKey ?? t.analysis?.key.code ?? t.crate?.key ?? "";
+/** Camelot order: 1A 1B 2A 2B … 12B, so keys that mix sit together. */
+const keyRank = (k: string) => { const m = /^(\d{1,2})([AB])$/i.exec(k); return m ? Number(m[1]) * 2 + (m[2].toUpperCase() === "B" ? 1 : 0) : 0; };
+type SortKey = "title" | "bpm" | "key" | "time" | "";
+let sortBy: { by: SortKey; dir: 1 | -1 } = (() => {
+  try { const v = JSON.parse(localStorage.getItem("amp.sort") ?? ""); if (v && "by" in v) return v; } catch { /* none yet */ }
+  return { by: "", dir: 1 };
+})();
+/** A header click: sort by it, then the other way round, then back to folder order. */
+function sortOn(by: SortKey): void {
+  sortBy = sortBy.by !== by ? { by, dir: 1 } : sortBy.dir === 1 ? { by, dir: -1 } : { by: "", dir: 1 };
+  try { localStorage.setItem("amp.sort", JSON.stringify(sortBy)); } catch { /* private mode */ }
+  renderList();
+}
+function sortCompare(a: Track, b: Track, label: (t: Track) => { title: string; artist: string }): number {
+  if (!sortBy.by) return 0;
+  const v = (t: Track): string | number => sortBy.by === "title" ? label(t).title.toLowerCase() : sortBy.by === "bpm" ? rowBpm(t) : sortBy.by === "key" ? keyRank(rowKey(t)) : durationOf(t);
+  const x = v(a), y = v(b);
+  // Tracks without the value (not analysed yet) always go last.
+  if (!x && y) return 1;
+  if (x && !y) return -1;
+  const c = typeof x === "string" ? naturally.compare(x, y as string) : (x as number) - (y as number);
+  return c * sortBy.dir;
+}
+
 let lastList = "";
 function renderList(): void {
   const list = document.querySelector("#list");
@@ -1510,18 +1566,24 @@ function renderList(): void {
     const dash = t.name.indexOf(" - ");
     return { title: t.title || (dash > 0 ? t.name.slice(dash + 3) : t.name), artist: t.artist || (dash > 0 ? t.name.slice(0, dash) : "") };
   };
-  const yours = library.filter((t) => !t.id.startsWith("c:") && match(t))
-    .sort((a, b) => naturally.compare(a.path ?? "", b.path ?? "") || naturally.compare(a.artist || a.name, b.artist || b.name) || naturally.compare(a.name, b.name));
-  const room = session ? library.filter((t) => t.id.startsWith("c:") && !t.mine && match(t)) : [];
+  const byFolder = (a: Track, b: Track) => naturally.compare(a.path ?? "", b.path ?? "") || naturally.compare(a.artist || a.name, b.artist || b.name) || naturally.compare(a.name, b.name);
+  const order = (a: Track, b: Track) => sortCompare(a, b, label) || byFolder(a, b);
+  const yours = library.filter((t) => !t.id.startsWith("c:") && match(t)).sort(order);
+  const room = session ? library.filter((t) => t.id.startsWith("c:") && !t.mine && match(t)).sort((a, b) => sortCompare(a, b, label)) : [];
+  $$<HTMLElement>(".sorth").forEach((h) => {
+    const on = sortBy.by === h.dataset.sort;
+    h.classList.toggle("on", on);
+    h.dataset.dir = on ? (sortBy.dir > 0 ? "▲" : "▼") : "";
+    h.setAttribute("aria-pressed", String(on));
+  });
   const row = (t: Track) => {
     const a = t.analysis;
     const { title, artist } = label(t);
-    const bpm = a?.grid ? a.grid.bpm : t.tagBpm ?? t.crate?.bpm ?? 0;
-    // BPM as the deck's beat grid has it; the key a DJ's own tools wrote in the file, else amp's.
-    const key = t.tagKey ?? a?.key.code ?? t.crate?.key ?? "";
+    const bpm = rowBpm(t);
+    const key = rowKey(t);
     const dur = durationOf(t);
     const where = t.crate ? `played by ${t.crate.by ? "DJ " + t.crate.by.toUpperCase() : "a DJ"}` : artist || t.path || t.source;
-    const sub = t.status ? `<span class="status">${escapeHtml(t.status)}</span>` : escapeHtml(where) + (a?.grid?.unsure ? ' <span class="status">· check grid</span>' : "");
+    const sub = t.status ? `<span class="status">${escapeHtml(t.status)}</span>` : escapeHtml(where) + (current(a) && a?.grid?.unsure ? ' <span class="status">· check grid</span>' : "");
     // Whole BPMs as whole numbers, others to one decimal; nothing yet is a quiet dash, not a placeholder in full white.
     const bpmText = bpm ? (Math.abs(bpm - Math.round(bpm)) < 0.05 ? String(Math.round(bpm)) : bpm.toFixed(1)) : "";
     const none = queued(t) ? `<span class="none pending" title="being analysed">···</span>` : `<span class="none">–</span>`;
@@ -1691,7 +1753,7 @@ const KEYS_SHEET = (() => {
     ${row("4-beat loop", k("a", "loop"), k("b", "loop"))}${row("headphones cue", k("a", "pfl"), k("b", "pfl"))}
     ${one("crossfader ← · → · centre", "<kbd>G</kbd> <kbd>H</kbd> · <kbd>⇧G</kbd> <kbd>⇧H</kbd> all the way · <kbd>B</kbd> centre")}
     ${one("tracks: move · load on A · B", "<kbd>↑</kbd> <kbd>↓</kbd> · <kbd>⇧←</kbd> <kbd>⇧→</kbd> · <kbd>↵</kbd> the selected deck")}
-    ${one("search · leave it", "<kbd>/</kbd> · <kbd>esc</kbd>")}${one("next screen", "<kbd>tab</kbd>")}${one("this sheet", "<kbd>?</kbd>")}
+    ${one("play / pause the selected deck", "<kbd>space</kbd>")}${one("search · leave it", "<kbd>/</kbd> · <kbd>esc</kbd>")}${one("next screen", "<kbd>tab</kbd>")}${one("this sheet", "<kbd>?</kbd>")}
   </tbody></table><p class="muted small">⇧ with a hot cue key clears it. keys follow where they sit, so they work the same on any keyboard layout.</p>`;
 })();
 
@@ -1724,6 +1786,14 @@ function wireKeys(): void {
     else d.frameSearch(dir * (big ? 30 : 3));
   };
   const sheet = (open: boolean) => { $("#keysSheet").hidden = !open; };
+  // Each control shows its key (on computers with a mouse), so nobody has to look them up.
+  for (const ch of ["a", "b"] as Ch[]) {
+    const k = DECK_KEYS[ch];
+    const put = (sel: string, code: string) => { const el = document.querySelector<HTMLElement>(`.body[data-ch="${ch}"] ${sel}`); if (el) el.dataset.kbd = cap(code); };
+    put("[data-cue]", k.cue); put("[data-play]", k.play); put("[data-sync]", k.sync); put('[data-loop="4"]', k.loop);
+    [0, 1, 2, 3].forEach((i) => put(`[data-hot="${i}"]`, k["h" + i]));
+    const pfl = document.querySelector<HTMLElement>(`[data-pfl="${ch}"]`); if (pfl) pfl.dataset.kbd = cap(k.pfl);
+  }
   $("#keysChip").addEventListener("click", () => sheet(true));
   $("#keysClose").addEventListener("click", () => sheet(false));
   $("#keysSheet").addEventListener("click", (e) => { if (e.target === $("#keysSheet")) sheet(false); });
@@ -1736,6 +1806,12 @@ function wireKeys(): void {
       if (e.key === "Escape") { (e.target as HTMLElement).blur(); e.preventDefault(); }
       else if (e.key === "ArrowDown" || e.key === "ArrowUp") { movePick(e.key === "ArrowDown" ? 1 : -1); e.preventDefault(); }
       else if (e.key === "Enter" && picked) { loadPicked(cur); e.preventDefault(); }
+      return;
+    }
+    // Space and Enter would press whichever button was clicked last: amp handles them itself.
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (!e.repeat && $("#keysSheet").hidden) { midiHost.press(cur, "play", true); refresh(); }
       return;
     }
     if (e.key === "?") { sheet($("#keysSheet").hidden); e.preventDefault(); return; }
@@ -1757,6 +1833,7 @@ function wireKeys(): void {
       if (e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { loadPicked(e.key === "ArrowLeft" ? "a" : "b"); e.preventDefault(); return; }
       if (e.key === "Enter" && picked) { loadPicked(cur); e.preventDefault(); return; }
     }
+    if (e.key === "Enter") { e.preventDefault(); return; }
 
     // The mixer.
     const xf = (v: number) => midiHost.set("xfader", undefined, Math.max(-1, Math.min(1, v)));
@@ -1990,8 +2067,10 @@ function refresh(): void {
   for (const ch of ["a", "b"] as Ch[]) {
     const d = decks[ch], t = loaded[ch], a = t?.analysis;
     const title = inDeck(ch, "[data-title]");
-    title.textContent = t ? t.name : "no track loaded";
-    title.classList.toggle("muted", !t);
+    const note = deckNotes[ch] && deckNotes[ch]!.until > performance.now() ? deckNotes[ch]!.text : "";
+    title.textContent = note || (t ? t.name : "no track loaded");
+    title.classList.toggle("muted", !t && !note);
+    title.classList.toggle("note", !!note);
     inDeck(ch, "[data-bpm]").textContent = d.grid ? (d.grid.bpm * (1 + d.pitch / 100)).toFixed(1) : "---.-";
     const deckKey = t?.tagKey ?? a?.key.code ?? "";
     const keyEl = inDeck(ch, "[data-key]");
