@@ -1,3 +1,4 @@
+import { account, type AccountEnv } from "./account";
 import { defineTapeDB, WORKSPACE_ROLE_LEVELS } from "@tapedb/tapedb/worker";
 
 import schema from "./tapedb.schema";
@@ -48,7 +49,7 @@ const tapedb = defineTapeDB({
 
 export const WorkspaceRoom = tapedb.WorkspaceRoom;
 
-interface AmpEnv {
+interface AmpEnv extends AccountEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
   CRATE: R2Bucket;
 }
@@ -231,6 +232,7 @@ export default {
     }
 
     if (url.pathname.startsWith("/crate/")) return crate(request, env, url);
+    if (url.pathname === "/account" || url.pathname.startsWith("/account/")) return account(request, env, url);
 
     // The claim route: hand out an anonymous id first if this browser has none.
     if (url.pathname === "/_tapedb/claim" && request.method === "POST") {

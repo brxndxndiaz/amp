@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["app/main.ts", "app/analysis/worker.ts", "worker.ts", "tapedb.schema.ts"]
+  "include": ["app/main.ts", "app/analysis/worker.ts", "worker.ts", "account.ts", "tapedb.schema.ts"]
 }

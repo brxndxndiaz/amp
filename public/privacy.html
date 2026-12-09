@@ -28,7 +28,7 @@ a{color:#EDEDEA}
 
 <h2>the short version</h2>
 <ul>
-<li>No accounts, no ads, no analytics, no tracking cookies.</li>
+<li>No ads, no analytics, no tracking cookies. An account is optional.</li>
 <li>Playing alone, your tracks never leave your device.</li>
 <li>In a room, tracks you add are shared with the people in that room and deleted after 30 days.</li>
 <li>Google Drive and Dropbox only give amp the files you pick.</li>
@@ -41,6 +41,9 @@ a{color:#EDEDEA}
 <p>When you open or join a room, the state of the decks and the mixer (positions, tempo, EQ, which track is on which deck) is passed live between the people in the room through amp's server. It's held in memory while the room is open and never written to a database. Nothing is recorded.</p>
 <p>A track you add in a room is uploaded to that room's crate so the other DJ and the listeners can play it. The crate is stored with Cloudflare R2 and holds the audio file, its analysis, its file name, length, BPM and key, and which deck added it. Anyone with the room's DJ link or listen link can play it. A DJ in the room can remove a track; every track is deleted automatically 30 days after it was uploaded. Only add music you have the right to share with the people you invite.</p>
 <p>The room key in a DJ link stays in the part of the link after the #, which browsers don't send to servers.</p>
+
+<h2>your account (optional)</h2>
+<p>You can sign in with Google so your library follows you to other devices. amp then keeps, in Cloudflare R2: your Google account id, your name and picture (to show who's signed in), and your library's details: each track's file name, size, folder, tags (title, artist, album, BPM, key, a small cover image), cue points, where it came from (a file on a device, or a Google Drive file id) and its analysis (BPM, beat grid, key, waveform). No audio is uploaded to your account. Sign-in sets one cookie that keeps you signed in for 30 days. "delete my account and its library" (in the account sheet) erases all of it at once; signing out keeps it for next time.</p>
 
 <h2>Google Drive</h2>
 <p>If you choose "Google Drive", Google asks you to let amp see files you open with it (the <code>drive.file</code> permission). amp can't see anything else in your Drive. You pick tracks in Google's own picker, and your browser downloads only those files straight from Google. The access token Google gives amp stays in the page's memory: it isn't sent to amp's server, stored, or shared, and it ends when you close the page. If you add a picked track in a room, it's shared through the room's crate as described above, because you asked for that.</p>

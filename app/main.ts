@@ -21,7 +21,8 @@ import { downloadAnalysis, listCrate, newTrackId, removeTrack, streamAudio, uplo
 import { canPickFolders, canRememberFolders, folderAllowed, fromInput, naturally, pickFolder, scanFolder, type FoundFile } from "./library/folders";
 import { dropTrack, fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder, savedFolders, saveSession, savedSession, savedTracks, saveTrack, type SavedTrack } from "./library/store";
 import { forget as forgetKept, keep, kept } from "./library/keep";
-import { readTags, thumbnail, TAG_BYTES } from "./library/tags";
+import { readTags, thumbnail } from "./library/tags";
+import { deleteAccount, forgetGoogleChoice, googleButton, pullAnalysis, pullLibrary, pushAnalysis, pushLibrary, signIn, signOut, whoAmI, type Account, type LibraryDoc } from "./library/account";
 import type { PickedFile } from "./sources/dropbox";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
 import { LISTEN_DELAY, RoomSession, type TrackRef } from "./room/session";
@@ -76,6 +77,8 @@ interface Track {
   hot?: (number | null)[];
   added?: number;
   keepFailed?: boolean;
+  /** When its details last changed here (the account keeps the newest). */
+  updated?: number;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -133,10 +136,15 @@ if (roomPath && ROOM_ID.test(roomPath[1])) {
   <p class="muted">two decks and a mixer on your phone, like a pair of CDJs. play alone, or open a room and go back to back with another DJ while people listen.</p>
   <button type="button" class="btn a" id="openRoom">open a room</button>
   <button type="button" class="btn ghost" id="alone">practice alone</button>
+  <div class="homeaccount" id="homeAccount"></div>
 </main>`;
-  $("#alone").addEventListener("click", () => { unlockAudio(); void start(); }, { once: true });
+  $("#alone").addEventListener("click", () => { unlockAudio(); rememberMode("alone"); void start(); }, { once: true });
+  // Practising alone and the page reloads: straight back to the decks (audio starts at the first tap).
+  if (lastMode() === "alone") setTimeout(() => { unlockAudio(); void start(); }, 0); // after this module has set up
+  else void homeAccount();
   $("#openRoom").addEventListener("click", async () => {
     unlockAudio();
+    rememberMode("");
     roomKeys = await newRoom();
     history.replaceState(null, "", `/r/${roomKeys.id}#k=${roomKeys.secret}`);
     await start(true);
@@ -155,7 +163,11 @@ function unlockAudio(): void {
   document.addEventListener("visibilitychange", wake);
   addEventListener("pageshow", wake);
   addEventListener("pointerdown", wake, true);
+  addEventListener("click", wake, true);
 }
+
+function rememberMode(m: "alone" | ""): void { try { if (m) localStorage.setItem("amp.mode", m); else localStorage.removeItem("amp.mode"); } catch { /* storage off */ } }
+function lastMode(): string { try { return localStorage.getItem("amp.mode") ?? ""; } catch { return ""; } }
 
 async function start(deferRoom = false): Promise<void> {
   unlockAudio();
@@ -168,7 +180,7 @@ async function start(deferRoom = false): Promise<void> {
   if (Midi.supported()) { midi = new Midi(midiHost); midiChrome(); void midi.autoConnect(); }
   if (!roomKeys || roomKeys.secret) {
     // Your library as you left it; alone, the decks and mixer too (listeners have no library).
-    void restoreLibrary().then(() => (roomKeys ? undefined : restoreSolo())).then(() => restoreFolders());
+    void restoreLibrary().then(() => (roomKeys ? undefined : restoreSolo())).then(() => restoreFolders()).then(() => syncAccount());
     window.addEventListener("pagehide", () => saveSolo());
     document.addEventListener("visibilitychange", () => { if (document.hidden) saveSolo(); });
   }
@@ -257,6 +269,7 @@ function pickLayout(): Layout {
 const DROPBOX_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M6 1.807L0 5.629l6 3.822 6.001-3.822L6 1.807zM18 1.807l-6 3.822 6 3.822 6-3.822-6-3.822zM0 13.274l6 3.822 6.001-3.822L6 9.452l-6 3.822zM18 9.452l-6 3.822 6 3.822 6-3.822-6-3.822zM6 18.371l6.001 3.822 6-3.822-6-3.822L6 18.371z"/></svg>`;
 const DRIVE_ICON = `<svg width="22" height="20" viewBox="0 0 87.3 78" aria-hidden="true"><path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/><path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/><path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/><path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/><path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/><path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/></svg>`;
 const CONTROLLER_ICON = `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true"><rect x="1" y="1" width="18" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="6" cy="7" r="2.6" fill="currentColor"/><circle cx="14" cy="7" r="2.6" fill="currentColor"/></svg>`;
+const PERSON_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 const SEARCH_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
 const NOTE_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3" fill="currentColor"/><circle cx="18" cy="16" r="3" fill="currentColor"/></svg>`;
 const FOLDER_ICON = `<svg width="22" height="20" viewBox="0 0 24 22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M2 4.5A1.5 1.5 0 0 1 3.5 3H9l2.2 2.6H20.5A1.5 1.5 0 0 1 22 7.1V18.5A1.5 1.5 0 0 1 20.5 20h-17A1.5 1.5 0 0 1 2 18.5Z"/></svg>`;
@@ -357,6 +370,7 @@ function buildScreen(): void {
         <button type="button" class="add" id="addFile">${FILES_ICON}<span>tracks</span></button>
         <button type="button" class="add" id="addDropbox" hidden>${DROPBOX_ICON}<span>Dropbox</span></button>
         <button type="button" class="add" id="addDrive" hidden>${DRIVE_ICON}<span>Drive</span></button>
+        <button type="button" class="add" id="accountBtn">${PERSON_ICON}<span>account</span></button>
       </div>
     </div>
     <p class="muted small" id="browseNote"></p>
@@ -379,6 +393,12 @@ function buildScreen(): void {
       </div>
       <p class="mono tiny muted" id="copied"></p>
       <button type="button" class="btn ghost" id="leave">leave the room</button>
+    </div>
+  </div>
+  <div class="sheet" id="accountSheet" hidden role="dialog" aria-label="account">
+    <div class="sheetcard">
+      <div class="row"><span class="logo">account</span><button type="button" class="mini" id="accountClose" aria-label="close">✕</button></div>
+      <div id="accountBody"></div>
     </div>
   </div>
   <div class="sheet" id="midiSheet" hidden role="dialog" aria-label="controller">
@@ -494,6 +514,11 @@ function buildScreen(): void {
   $("#midiClose").addEventListener("click", closeMidiSheet);
   $("#midiSheet").addEventListener("click", (e) => { if (e.target === $("#midiSheet")) closeMidiSheet(); });
   $("#midiConnect").addEventListener("click", () => void midi?.connect());
+  $("#accountBtn").addEventListener("click", () => { $("#accountSheet").hidden = false; void accountChrome(); });
+  $("#accountClose").addEventListener("click", () => { $("#accountSheet").hidden = true; });
+  $("#accountSheet").addEventListener("click", (e) => { if (e.target === $("#accountSheet")) $("#accountSheet").hidden = true; });
+  // The lamp and name go home (alone): to open a room or come back later.
+  document.querySelector(".brand .logo")?.addEventListener("click", () => { if (!session) { saveSolo(); rememberMode(""); location.href = "/"; } });
   midiChrome();
   addEventListener("resize", applyLayout);
   addEventListener("orientationchange", applyLayout);
@@ -711,6 +736,14 @@ function addFound(found: FoundFile[], source: string): void {
   const have = new Set(library.map((t) => t.key).filter(Boolean));
   for (const f of found) {
     const key = fileKey(f.name, f.size, f.modified);
+    const known = library.find((t) => t.key === key && !t.read);
+    if (known) {
+      // Listed from your account (added on another device): now it's here too.
+      known.read = () => f.read();
+      known.status = "";
+      known.path = f.path;
+      continue;
+    }
     if (have.has(key)) continue;
     have.add(key);
     const t: Track = { id: crypto.randomUUID(), name: fileName(f.name), source, path: f.path, size: f.size, key, read: () => f.read(), buffer: null, analysis: null, status: "", ref: source, added: Date.now() };
@@ -790,6 +823,8 @@ function remember(t: Track): void {
     cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, added: t.added ?? Date.now(),
   };
   void saveTrack(rec);
+  t.updated = Date.now();
+  schedulePush();
 }
 
 let keeping = false;
@@ -820,10 +855,143 @@ async function fillKeeping(): Promise<void> {
 /** Remove one of your tracks from amp (not from where it came from). */
 function removeYours(t: Track): void {
   if (onDeck(t)) return;
+  if (t.key) removed[t.key] = Date.now();
+  schedulePush();
   library.splice(library.indexOf(t), 1);
   void dropTrack(t.id);
   void forgetKept(t.id);
   renderList();
+}
+
+// ---------- your account: the library on every device ----------
+let account: Account = { signedIn: false };
+/** Keys of tracks you removed, with when: so they go on every device. */
+const removed: Record<string, number> = {};
+let pushTimer = 0;
+
+function schedulePush(): void {
+  if (!account.signedIn) return;
+  clearTimeout(pushTimer);
+  pushTimer = window.setTimeout(() => void pushNow(), 2500);
+}
+
+function libraryDoc(): LibraryDoc {
+  const tracks = library.filter((t) => t.key && !t.id.startsWith("c:")).map((t) => ({
+    id: t.id, key: t.key!, name: t.name, source: t.source, path: t.path, size: t.size, title: t.title, artist: t.artist, album: t.album,
+    cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, cue: t.cue, hot: t.hot, added: t.added ?? 0, updated: t.updated ?? 0,
+  }));
+  return { rev: Date.now(), tracks, removed };
+}
+
+async function pushNow(): Promise<void> {
+  if (!account.signedIn) return;
+  if (!(await pushLibrary(libraryDoc()))) setTimeout(schedulePush, 15000);
+}
+
+/** Bring in your account's library: tracks from other devices appear, newer cue points win, removals carry over. */
+async function syncAccount(): Promise<void> {
+  account = await whoAmI();
+  accountBadge();
+  if (!account.signedIn || !decks) return; // the home screen: the decks pull it in when they open
+  const doc = await pullLibrary();
+  if (!doc) return;
+  for (const [k, at] of Object.entries(doc.removed ?? {})) removed[k] = Math.max(removed[k] ?? 0, at);
+  for (const r of doc.tracks) {
+    if (removed[r.key] && removed[r.key] >= (r.updated ?? 0)) continue;
+    const here = library.find((t) => t.key === r.key);
+    if (here) {
+      if ((r.updated ?? 0) > (here.updated ?? 0)) {
+        here.cue = r.cue; here.hot = r.hot;
+        here.title ??= r.title; here.artist ??= r.artist; here.cover ??= r.cover;
+        here.updated = r.updated;
+        void saveTrack({ ...r, kept: here.kept });
+      }
+      continue;
+    }
+    const t: Track = { ...r, kept: false, buffer: null, analysis: null, status: "", tagged: true };
+    if (r.ref?.startsWith("drive:")) {
+      const id = r.ref.slice(6);
+      t.fetch = (range) => driveFetch(id, range);
+      let bytes: Promise<Blob> | null = null;
+      t.read = () => (bytes ??= downloads.run(() => driveFetch(id)).then((b: ArrayBuffer) => new Blob([b])).catch((e) => { bytes = null; throw e; }));
+    } else {
+      t.status = "on another device: add it here to play it";
+    }
+    library.push(t);
+    const a = await getAnalysis(r.key);
+    if (a) t.analysis = a;
+  }
+  // Removed on another device: gone here too (unless it's on a deck).
+  for (let i = library.length - 1; i >= 0; i--) {
+    const t = library[i];
+    if (t.key && removed[t.key] && removed[t.key] >= (t.updated ?? 0) && !onDeck(t) && !t.id.startsWith("c:")) {
+      library.splice(i, 1);
+      void dropTrack(t.id);
+      void forgetKept(t.id);
+    }
+  }
+  renderList();
+  void fillAnalyses();
+  void fillKeeping();
+  void pushNow();
+}
+
+async function afterSignIn(credential: string): Promise<void> {
+  try {
+    account = await signIn(credential);
+    await syncAccount();
+    // Analyses done before signing in go up too.
+    for (const t of library) if (t.key && t.analysis && !t.id.startsWith("c:")) await pushAnalysis(t.key, t.analysis);
+  } catch (e) {
+    account = { signedIn: false };
+    flashNote((e as Error).message);
+  }
+  accountBadge();
+  void accountChrome();
+  void homeAccount();
+}
+
+function flashNote(note: string): void {
+  const el = document.querySelector("#browseNote");
+  if (el) { el.textContent = note; setTimeout(() => { if (el.textContent === note) el.textContent = ""; }, 5000); }
+}
+
+function accountBadge(): void {
+  const b = document.querySelector("#accountBtn span");
+  if (b) b.textContent = account.signedIn ? (account.name?.split(" ")[0] || "signed in").slice(0, 10) : "account";
+  document.querySelector("#accountBtn")?.classList.toggle("on", account.signedIn);
+}
+
+async function accountChrome(): Promise<void> {
+  const body = document.querySelector<HTMLElement>("#accountBody");
+  if (!body || $("#accountSheet").hidden) return;
+  if (account.signedIn) {
+    const n = library.filter((t) => t.key && !t.id.startsWith("c:")).length;
+    body.innerHTML = `<p>signed in as <b>${escapeHtml(account.name || "you")}</b>.</p>
+      <p class="muted small">your library (${n} track${n === 1 ? "" : "s"}), covers, cue points and analyses are in your account, on every device you sign in on. audio stays where it is: tracks from Google Drive play on any device once you tap Drive there; tracks from a device play on that device, or on another once you add the same file there.</p>
+      <button type="button" class="btn ghost" id="signOut">sign out</button>
+      <button type="button" class="btn ghost danger" id="deleteAccount">delete my account and its library</button>`;
+    $("#signOut").addEventListener("click", async () => { await signOut(); await forgetGoogleChoice(); account = { signedIn: false }; accountBadge(); void accountChrome(); });
+    $("#deleteAccount").addEventListener("click", async (e) => {
+      const b = e.currentTarget as HTMLButtonElement;
+      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "tap again: this deletes your account's library for good (tracks on this device stay)"; return; }
+      try { await deleteAccount(); account = { signedIn: false }; accountBadge(); void accountChrome(); } catch (err) { b.textContent = (err as Error).message; }
+    });
+  } else {
+    body.innerHTML = `<p>sign in to keep your library on every device: tracks, covers, cue points and analyses.</p>
+      <div class="gbutton" id="gsiSheet"></div>
+      <p class="muted small">amp only keeps your Google account id, name and picture, and your library's details. see <a href="/privacy" target="_blank" rel="noopener">privacy</a>.</p>`;
+    if (!(await googleButton($("#gsiSheet"), (c) => void afterSignIn(c)))) $("#gsiSheet").textContent = "Google sign-in couldn't load here.";
+  }
+}
+
+async function homeAccount(): Promise<void> {
+  const el = document.querySelector<HTMLElement>("#homeAccount");
+  if (!el) return;
+  account = await whoAmI();
+  if (account.signedIn) { el.innerHTML = `<p class="muted small">signed in as ${escapeHtml(account.name || "you")}: your library is in your account.</p>`; return; }
+  el.innerHTML = `<p class="muted small">sign in to keep your library on every device</p><div class="gbutton" id="gsiHome"></div>`;
+  await googleButton($("#gsiHome"), (c) => void afterSignIn(c));
 }
 
 /** At start: your library as you left it, with the audio kept on this device. */
@@ -891,7 +1059,8 @@ async function fillAnalyses(): Promise<void> {
       const t = library.find((x) => x.read && !x.analysis && !x.status && !x.tried);
       if (!t) break;
       t.tried = true;
-      const cached = t.key ? await getAnalysis(t.key) : null;
+      const cached = t.key ? (await getAnalysis(t.key)) ?? (account.signedIn ? await pullAnalysis(t.key) : null) : null;
+      if (cached && t.key) void putAnalysis(t.key, cached);
       if (cached) { t.analysis = cached; gridChanged(t); renderList(); continue; }
       try {
         const buf = t.buffer ?? await decode(t);
@@ -929,6 +1098,7 @@ async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
     });
     t.status = "";
     if (t.key) void putAnalysis(t.key, t.analysis);
+    if (t.key && account.signedIn && !t.id.startsWith("c:")) void pushAnalysis(t.key, t.analysis);
     gridChanged(t);
   } catch (e) {
     t.status = "analysis failed: " + (e as Error).message;
