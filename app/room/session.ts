@@ -61,7 +61,21 @@ export interface MixSnap {
   x: number;
 }
 
-interface DjPresence {
+/**
+ * Chat and reactions ride on presence like everything else here: each phone
+ * carries its own last few messages and its last reaction, and everyone in the
+ * room sees them as they change. Nothing is stored; a message lives as long as
+ * the sender's last few, and only people in the room right now see it.
+ */
+interface Said { i: number; t: number; m: string }
+interface Social { n?: string; s?: Said[]; x?: { i: number; e: string } }
+export const REACTIONS = ["🔥", "🙌", "❤️", "😮", "🎉"];
+/** What listeners may do, as the DJs set it: chat and react, react only, or just listen. */
+export type SocialMode = "all" | "react" | "off";
+interface SocialCfg { mode: SocialMode; at: number }
+export interface ChatLine { key: string; from: string; name: string; text: string; at: number; dj: boolean; self: boolean }
+
+interface DjPresence extends Social {
   r: "dj";
   home: Ch;
   since: number;
@@ -69,8 +83,10 @@ interface DjPresence {
   decks: Partial<Record<Ch, Signed>>;
   mix?: Signed;
   crate: number;
+  /** The room's chat setting, signed with the room key (so only a DJ can change it). */
+  cfg?: Signed;
 }
-type Presence = DjPresence | { r: "listen" };
+type Presence = DjPresence | ({ r: "listen" } & Social);
 
 /** The parts of the TapeDB client a room uses. */
 interface PresenceRoom {
@@ -104,6 +120,10 @@ export interface SessionHost {
   changed(): void;
   /** The crate changed somewhere: list it again. */
   crateChanged(): void;
+  /** Someone said something (yourself included). */
+  chat?(line: ChatLine): void;
+  /** Someone reacted. */
+  react?(emoji: string, self: boolean): void;
 }
 
 export type Status = "connecting" | "live" | "reconnecting" | "offline";
@@ -114,6 +134,15 @@ export class RoomSession {
   status: Status = "connecting";
   peers: Peer[] = [];
   listeners = 0;
+  /** Your name in the chat, and what you've said lately. */
+  private social: Social = {};
+  private saidN = 0;
+  private seen = new Set<string>();
+  private reacted = new Map<string, number>();
+  /** Chat setting: the newest any DJ signed. */
+  mode: SocialMode = "all";
+  private modeAt = 0;
+  private cfgSigned: Signed | null = null;
   /** A DJ link opened while both decks were taken. */
   boothFull = false;
   crateRev = 0;
@@ -194,7 +223,7 @@ export class RoomSession {
     });
 
     if (this.role === "listen") {
-      this.room.set({ r: "listen" } satisfies Presence);
+      this.room.set({ r: "listen", ...this.social } satisfies Presence);
     } else {
       // Join quietly first and listen for who's here, then pick a deck.
       this.room.set({ r: "listen" } satisfies Presence);
@@ -216,6 +245,72 @@ export class RoomSession {
     // Followers check where remote decks should be a few times a second.
     this.ticker = window.setInterval(() => this.tick(), 250);
     addEventListener("online", () => this.db.$reconnect());
+  }
+
+  // ---------- chat and reactions ----------
+
+  /** A DJ sets what listeners may do. */
+  async setMode(mode: SocialMode): Promise<void> {
+    if (this.role !== "dj" || !this.keys.sign) return;
+    this.mode = mode;
+    this.modeAt = Math.round(serverNow());
+    this.cfgSigned = await sign(this.keys.sign, { mode, at: this.modeAt } satisfies SocialCfg);
+    this.publishNow();
+    this.host.changed();
+  }
+
+  setName(name: string): void {
+    this.social.n = name.trim().slice(0, 24) || undefined;
+    this.pushSocial();
+  }
+
+  say(text: string): void {
+    const m = text.trim().slice(0, 240);
+    if (!m) return;
+    const said = [...(this.social.s ?? []), { i: Date.now() * 10 + (++this.saidN % 10), t: Math.round(serverNow()), m }];
+    this.social.s = said.slice(-6);
+    this.pushSocial();
+  }
+
+  react(emoji: string): void {
+    if (!REACTIONS.includes(emoji)) return;
+    this.social.x = { i: Date.now(), e: emoji };
+    this.pushSocial();
+  }
+
+  private pushSocial(): void {
+    if (!this.room) return;
+    if (this.role === "listen" || !this.started) {
+      try { this.room.set({ r: "listen", ...this.social } satisfies Presence); } catch { /* queued */ }
+    } else this.publishNow();
+  }
+
+  /** New messages and reactions in one peer's presence. */
+  private hear(clientId: string, p: Social, dj: boolean, self: boolean): void {
+    // The room's setting decides what shows, whatever a phone sends.
+    if (this.mode === "off") { this.markSeen(clientId, p); return; }
+    if (this.mode === "react" && !dj) this.markSeen(clientId, p, true);
+    const name = (typeof p.n === "string" && p.n.trim().slice(0, 24)) || (dj ? "DJ" : `listener ${clientId.slice(-4)}`);
+    for (const m of Array.isArray(p.s) ? p.s.slice(-6) : []) {
+      if (!m || typeof m.m !== "string" || typeof m.i !== "number") continue;
+      const key = `${clientId}:${m.i}`;
+      if (this.seen.has(key)) continue;
+      this.seen.add(key);
+      // Messages from before you came in aren't news.
+      if (typeof m.t === "number" && serverNow() - m.t > 60_000) continue;
+      this.host.chat?.({ key, from: clientId, name, text: m.m.slice(0, 240), at: Number(m.t) || serverNow(), dj, self });
+    }
+    // A reaction is news when it changed since we first saw this phone (one already there when we came in isn't).
+    const xi = p.x && typeof p.x.i === "number" ? p.x.i : 0;
+    if (!this.reacted.has(clientId)) { this.reacted.set(clientId, self ? -1 : xi); if (!self) return; }
+    const last = this.reacted.get(clientId);
+    if (xi && xi !== last && p.x && REACTIONS.includes(p.x.e)) { this.reacted.set(clientId, xi); this.host.react?.(p.x.e, self); }
+  }
+
+  /** Messages that arrived while chat was off stay unseen-as-news later. */
+  private markSeen(clientId: string, p: Social, messagesOnly = false): void {
+    for (const m of Array.isArray(p.s) ? p.s : []) if (m && typeof m.i === "number") this.seen.add(`${clientId}:${m.i}`);
+    if (!messagesOnly && p.x && typeof p.x.i === "number") this.reacted.set(clientId, p.x.i);
   }
 
   /** The local mixer moved: publish it (last touch wins). */
@@ -299,7 +394,8 @@ export class RoomSession {
     const decks: Partial<Record<Ch, Signed>> = {};
     if (this.latestSigned.a) decks.a = this.latestSigned.a;
     if (this.latestSigned.b) decks.b = this.latestSigned.b;
-    const presence: DjPresence = { r: "dj", home: this.home, since: this.since, pub: this.keys.pub, decks, crate: Math.max(this.crateRev, this.remoteCrate) };
+    const presence: DjPresence = { r: "dj", home: this.home, since: this.since, pub: this.keys.pub, decks, crate: Math.max(this.crateRev, this.remoteCrate), ...this.social };
+    if (this.cfgSigned) presence.cfg = this.cfgSigned;
     if (this.mixSigned) presence.mix = this.mixSigned;
     try {
       this.room.set(presence);
@@ -331,7 +427,9 @@ export class RoomSession {
       const p = peer.presence as Presence | null;
       if (!p || typeof p !== "object") continue;
       if (p.r === "listen") {
-        if (peer.clientId !== me && !peer.isSelf) listeners++;
+        const selfL = peer.clientId === me || peer.isSelf === true;
+        if (!selfL) listeners++;
+        this.hear(peer.clientId, p, false, selfL);
         continue;
       }
       if (p.r !== "dj" || (p.home !== "a" && p.home !== "b")) continue;
@@ -349,11 +447,18 @@ export class RoomSession {
         const proof = p.decks?.a ?? p.decks?.b ?? p.mix;
         if (!proof || !(await open(this.verify, proof))) continue;
         djs.push({ clientId: peer.clientId, home: p.home, since: Number(p.since) || 0 });
+        const cfg = p.cfg ? await open<SocialCfg>(this.verify, p.cfg) : null;
+        if (cfg && ["all", "react", "off"].includes(cfg.mode) && cfg.at > this.modeAt) {
+          this.mode = cfg.mode; this.modeAt = cfg.at; this.cfgSigned = p.cfg!;
+          this.host.changed();
+        }
+        this.hear(peer.clientId, p, true, false);
         if (typeof p.crate === "number" && p.crate > this.remoteCrate) {
           this.remoteCrate = p.crate;
           this.host.crateChanged();
         }
       }
+      if (self) this.hear(peer.clientId, p, true, true);
       for (const ch of ["a", "b"] as Ch[]) {
         if (self) continue;
         const snap = await open<DeckSnap>(this.verify, p.decks?.[ch]);

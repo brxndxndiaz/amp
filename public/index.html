@@ -95,6 +95,44 @@ main[data-layout=phone] .acctchip,main[data-role=listen] :is(.acctchip,#keysChip
 .gb:active{background:var(--fg);color:var(--ink)}
 .gb.fg{border-color:var(--deck);color:var(--deck)}
 .gridhint{flex-basis:100%}
+/* the room's social side: chat, reactions, now playing */
+.social{display:none;flex-direction:column;gap:10px}
+main[data-role=listen] .social{display:flex}
+main[data-role=dj][data-chat=open] .social{display:flex;position:fixed;right:16px;top:60px;bottom:16px;width:min(360px,calc(100vw - 32px));z-index:15;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:14px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+main[data-social=off] .social{display:none!important}
+main[data-social=react] :is(.chatlog,.chatform,.chatname){display:none}
+.reactbar{display:flex;gap:8px}
+.react{flex:1;height:48px;border-radius:14px;border:1px solid var(--line);background:var(--card);font-size:22px;cursor:pointer;touch-action:manipulation}
+.react:active{transform:scale(.92);background:var(--line)}
+.chatlog{flex:1;min-height:140px;max-height:42vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--line);border-radius:14px;user-select:text;-webkit-user-select:text}
+main[data-role=dj] .chatlog{max-height:none}
+.chatline{margin:0;line-height:1.4;font-size:14px;overflow-wrap:anywhere}
+.chatline .who{color:var(--muted);font-size:11px;font-weight:700;margin-right:4px}
+.chatline.dj .who{color:var(--a)}
+.chatline.self .who{color:var(--fg)}
+.chatempty{margin:auto 0}
+.chatform{display:flex;gap:8px}
+.chatform input{flex:1;min-width:0;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:15px 'Space Grotesk',system-ui,sans-serif;padding:0 12px;user-select:text;-webkit-user-select:text;outline:none}
+.chatform input:focus{border-color:var(--fg)}
+.chatsend{width:auto;height:44px;padding:0 16px;font-size:13px}
+main[data-role=dj] .tracklist{display:none}
+.tracklist summary{cursor:pointer;padding:4px 0}
+.tracklist ol{margin:6px 0 0;padding-left:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:14px}
+.nowplaying{display:flex;flex-direction:column;gap:4px;padding:6px 0}
+.nptitle{font-size:clamp(22px,4vw,34px);font-weight:600;line-height:1.15}
+.npartist{font-size:16px}
+main[data-role=listen] .part.head{display:none!important}
+.waves{position:relative}
+.floaters{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2}
+.floater{position:absolute;bottom:0;font-size:28px;animation:floatup 2.5s ease-out forwards}
+.floater.self{font-size:34px}
+@keyframes floatup{0%{transform:translate(0,10px) scale(.6);opacity:0}15%{opacity:1;transform:translate(0,-20px) scale(1)}100%{transform:translate(var(--drift),-180px) scale(1.1);opacity:0}}
+.modepick{display:flex;flex-direction:column;gap:6px}
+.modepick[hidden]{display:none}
+.seg{display:flex;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.segb{flex:1;height:40px;border:0;background:transparent;color:var(--muted);font:600 13px 'Space Grotesk',sans-serif;cursor:pointer}
+.segb+.segb{border-left:1px solid var(--line)}
+.segb.on{background:var(--fg);color:var(--ink)}
 .mtbtn{all:unset;cursor:pointer;font:inherit;padding:1px 5px;border-radius:4px;border:1px solid var(--line);color:var(--muted);margin-left:2px}
 .mtbtn.on{background:var(--deck);border-color:var(--deck);color:var(--ink);font-weight:700}
 .overview{width:100%;height:32px;border-radius:6px}
@@ -495,7 +533,6 @@ main[data-role=listen] .listenview{display:flex;flex-direction:column;gap:8px;bo
 .livebig .dot{width:10px;height:10px;border-radius:5px;background:var(--a);box-shadow:0 0 0 4px rgba(255,122,61,.18)}
 main[data-role=listen]{display:flex!important;flex-direction:column;height:auto!important;min-height:100dvh;overflow:visible!important;max-width:900px!important;gap:12px}
 main[data-role=listen] :is(.body,.mixview,.browseview,.tabs,.deckswitch,#lamp,.headtop .lamp){display:none!important}
-main[data-role=listen] .part.head{display:flex!important}
 main[data-role=listen] .top{display:flex!important;flex-direction:row!important;justify-content:space-between}
 main[data-role=listen] .waves{display:flex!important}
 main[data-role=listen] .zoom{height:clamp(120px,26dvh,260px)!important}

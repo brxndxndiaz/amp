@@ -23,6 +23,7 @@ import { dropTrack, fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder,
 import { forget as forgetKept, keep, kept } from "./library/keep";
 import { TAGS_VERSION, readTags, thumbnail } from "./library/tags";
 import { parseRekordbox, rbKey, type RbTrack } from "./library/rekordbox";
+import { REACTIONS, type ChatLine, type SocialMode } from "./room/session";
 import { deleteAccount, googleSignIn, prepareGoogle, pullAnalysis, pullLibrary, pushAnalysis, pushLibrary, signIn, signOut, whoAmI, type Account, type LibraryDoc } from "./library/account";
 import type { PickedFile } from "./sources/dropbox";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
@@ -218,6 +219,8 @@ async function joinRoom(justOpened: boolean): Promise<void> {
     touchingMixer: () => mixerFingers > 0 || performance.now() - midiMixerAt < 300,
     changed: () => { refresh(); roomChrome(); },
     crateChanged: () => void refreshCrate(),
+    chat: (line) => addChat(line),
+    react: (e, self) => floatReaction(e, self),
   });
   session = s;
   $("main.deck").dataset.role = s.role;
@@ -233,6 +236,8 @@ async function joinRoom(justOpened: boolean): Promise<void> {
   if (s.role === "dj") selectDeck(s.home);
   applyLayout();
   void refreshCrate();
+  s.setName(chatName());
+  if (s.role === "listen") setInterval(nowPlayingChrome, 400);
   if (justOpened) openSheet();
 }
 
@@ -350,6 +355,7 @@ function buildScreen(): void {
   <div class="top">
     <div class="brand"><span class="logo"><span data-lampmark>${lampSvg("lampmark", "amp: the lamp shows which deck is on air")}</span><span>amp</span></span><button type="button" class="roomchip mono" id="roomChip" hidden></button></div>
     <button type="button" class="roomchip mono" id="midiChip" hidden>CONTROLLER</button>
+    <button type="button" class="roomchip mono" id="chatChip" hidden>CHAT</button>
     <button type="button" class="roomchip mono" id="keysChip" aria-label="keyboard shortcuts" title="keyboard shortcuts (?)">KEYS</button>
     <button type="button" class="acctchip" id="accountChip" aria-label="your account: sign in or out"><span class="avatar" data-avatar hidden></span><span class="mono" data-acctname>SIGN IN</span></button>
     <div class="deckswitch" role="group" aria-label="which deck the controls drive">
@@ -365,9 +371,23 @@ function buildScreen(): void {
   ${head("a")}${head("b")}
   <section class="listenview" id="listenView">
     <div class="livebig mono"><span class="dot"></span><span id="listenStatus">connecting…</span></div>
-    <p class="muted" id="listenNote">you hear the room ${LISTEN_DELAY / 1000} s behind the DJs, in step with everyone else listening. turn your volume up.</p>
+    <div class="nowplaying">
+      <span class="mono tiny muted">NOW PLAYING</span>
+      <div class="nptitle" id="npTitle">waiting for the first track</div>
+      <div class="npartist muted" id="npArtist"></div>
+      <div class="mono small muted" id="npNext"></div>
+    </div>
+    <p class="muted small" id="listenNote">you hear the room ${LISTEN_DELAY / 1000} s behind the DJs, in step with everyone else listening.</p>
   </section>
-  <section class="waves">
+  <section class="social" id="social">
+    <div class="reactbar" role="group" aria-label="react">${REACTIONS.map((e) => `<button type="button" class="react" data-react="${e}" aria-label="react ${e}">${e}</button>`).join("")}</div>
+    <div class="chatlog" id="chatLog" aria-live="polite"><p class="muted small chatempty">say hi. everyone in the room sees it, live; nothing is kept.</p></div>
+    <form class="chatform" id="chatForm" autocomplete="off"><input id="chatInput" maxlength="240" placeholder="say something" aria-label="chat message" enterkeyhint="send"><button type="submit" class="btn ghost chatsend">SEND</button></form>
+    <div class="mono tiny muted chatname">you're <button type="button" class="linkbtn" id="chatNameBtn"></button></div>
+    <details class="tracklist" id="trackHistory"><summary class="mono tiny muted">PLAYED SO FAR</summary><ol id="historyList"></ol></details>
+  </section>
+  </section>
+  <section class="waves"><div class="floaters" id="floaters" aria-hidden="true"></div>
     <canvas id="zoom" class="zoom" aria-label="both decks, zoomed to 8 beats"></canvas>
     <div class="phase"><span class="mono small muted">PHASE</span><canvas id="phase" class="phasebar"></canvas><span id="phaseText" class="mono small muted">—</span></div>
   </section>
@@ -414,6 +434,10 @@ function buildScreen(): void {
         <button type="button" class="mini wide" data-copy="listen">COPY</button><button type="button" class="mini wide" data-share="listen">SHARE</button>
       </div>
       <p class="mono tiny muted" id="copied"></p>
+      <div class="modepick" id="modeRow" role="group" aria-label="what listeners can do">
+        <span class="mono tiny muted">LISTENERS CAN</span>
+        <div class="seg"><button type="button" class="segb" data-mode="all">chat and react</button><button type="button" class="segb" data-mode="react">react only</button><button type="button" class="segb" data-mode="off">just listen</button></div>
+      </div>
       <button type="button" class="btn ghost" id="leave">leave the room</button>
     </div>
   </div>
@@ -442,6 +466,7 @@ function buildScreen(): void {
   $$("[data-tab]").forEach((b) => press(b, () => { tab = b.dataset.tab as typeof tab; showTab(); }));
   wireZoom();
   wireKeys();
+  wireSocial();
   $$("[data-deck]").forEach((b) => press(b, () => selectDeck(b.dataset.deck as Ch)));
   for (const ch of ["a", "b"] as Ch[]) {
     const d = () => decks[ch];
@@ -1226,6 +1251,140 @@ function applyRekordbox(t: Track): boolean {
   return true;
 }
 
+// ---------- the room's chat, reactions, now playing and tracklist ----------
+const chatLines: ChatLine[] = [];
+let unread = 0;
+/** Your name in the chat: one you picked, else your account's first name, else a guest number kept on this device. */
+function chatName(): string {
+  try {
+    const n = localStorage.getItem("amp.name");
+    if (n) return n;
+    if (account.signedIn && account.name) return account.name.split(" ")[0];
+    if (session?.role === "dj") return `DJ ${session.home.toUpperCase()}`;
+    let g = localStorage.getItem("amp.guest");
+    if (!g) { g = `guest ${Math.floor(1000 + Math.random() * 9000)}`; localStorage.setItem("amp.guest", g); }
+    return g;
+  } catch {
+    return account.name?.split(" ")[0] || "guest";
+  }
+}
+let naming = false;
+function addChat(line: ChatLine): void {
+  chatLines.push(line);
+  if (chatLines.length > 200) chatLines.shift();
+  const log = document.querySelector("#chatLog");
+  if (!log) return;
+  log.querySelector(".chatempty")?.remove();
+  const p = document.createElement("p");
+  p.className = "chatline" + (line.dj ? " dj" : "") + (line.self ? " self" : "");
+  p.innerHTML = `<span class="who mono">${escapeHtml(line.dj && !/^DJ\b/.test(line.name) ? `${line.name} · DJ` : line.name)}</span> ${escapeHtml(line.text)}`;
+  log.appendChild(p);
+  while (log.children.length > 200) log.firstElementChild!.remove();
+  log.scrollTop = log.scrollHeight;
+  const social = $("#social");
+  if (!line.self && (social.hidden || social.offsetParent === null || $("main.deck").dataset.chat !== "open") && session?.role === "dj") { unread++; chatChrome(); }
+}
+/** A reaction floats up over the waveforms, for everyone. */
+function floatReaction(e: string, self: boolean): void {
+  const box = document.querySelector<HTMLElement>("#floaters");
+  if (!box || box.childElementCount > 40) return;
+  const el = document.createElement("span");
+  el.className = "floater" + (self ? " self" : "");
+  el.textContent = e;
+  el.style.left = `${8 + Math.random() * 84}%`;
+  el.style.setProperty("--drift", `${Math.round((Math.random() - 0.5) * 60)}px`);
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+function chatChrome(): void {
+  const chip = document.querySelector<HTMLElement>("#chatChip");
+  if (!chip) return;
+  const mode = session?.mode ?? "all";
+  // What the room allows decides what's on screen.
+  $("main.deck").dataset.social = session ? mode : "";
+  $$<HTMLElement>("[data-mode]").forEach((b) => { const on = b.dataset.mode === mode; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+  $("#modeRow").hidden = session?.role !== "dj";
+  chip.hidden = session?.role !== "dj" || mode !== "all";
+  chip.textContent = unread ? `CHAT · ${unread}` : "CHAT";
+  chip.classList.toggle("on", unread > 0);
+  const nb = document.querySelector("#chatNameBtn");
+  if (nb) nb.textContent = `${chatName()} · change`;
+}
+function wireSocial(): void {
+  const main = $("main.deck");
+  $("#chatForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = $<HTMLInputElement>("#chatInput");
+    const text = input.value.trim();
+    if (!text || !session) return;
+    if (naming) {
+      // Renaming: what's typed is the new name.
+      try { localStorage.setItem("amp.name", text.slice(0, 24)); } catch { /* storage off */ }
+      session.setName(text.slice(0, 24));
+      naming = false;
+      input.placeholder = "say something";
+      input.value = "";
+      chatChrome();
+      return;
+    }
+    session.say(text);
+    input.value = "";
+  });
+  $$<HTMLElement>("[data-react]").forEach((b) => press(b, () => session?.react(b.dataset.react!)));
+  $("#chatNameBtn").addEventListener("click", askName);
+  $("#historyList").addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-find]");
+    if (b) window.open(`https://open.spotify.com/search/${encodeURIComponent(b.dataset.find!.replace(/\s*\(.*?\)\s*/g, " "))}`, "_blank", "noopener");
+  });
+  $$<HTMLElement>("[data-mode]").forEach((b) => b.addEventListener("click", () => void session?.setMode(b.dataset.mode as SocialMode)));
+  $("#chatChip").addEventListener("click", () => {
+    main.dataset.chat = main.dataset.chat === "open" ? "" : "open";
+    unread = 0; chatChrome();
+    if (main.dataset.chat === "open") $<HTMLInputElement>("#chatInput").focus();
+  });
+  chatChrome();
+}
+function askName(): void {
+  naming = true;
+  const input = $<HTMLInputElement>("#chatInput");
+  input.value = "";
+  input.placeholder = "your name in the chat, then SEND";
+  input.focus();
+}
+
+/** What a listener hears now: the track on air (both while they cross), what's next, and what played. */
+const played: { name: string; at: number }[] = [];
+let lastOnAir = "";
+function nowPlayingChrome(): void {
+  if (session?.role !== "listen") return;
+  const label = (n: string) => { const i = n.indexOf(" - "); return i > 0 ? { artist: n.slice(0, i), title: n.slice(i + 3) } : { artist: "", title: n }; };
+  const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] && decks[ch].playing && mixer.onAir(ch));
+  const off = (["a", "b"] as Ch[]).find((ch) => loaded[ch] && !on.includes(ch));
+  const names = on.map((ch) => loaded[ch]!.name);
+  const key = names.join(" × ");
+  const title = $("#npTitle"), artist = $("#npArtist"), next = $("#npNext");
+  const set = (el: HTMLElement, v: string) => { if (el.textContent !== v) el.textContent = v; };
+  const l = names.map(label);
+  set(title, names.length ? l.map((x) => x.title).join("  ×  ") : "waiting for the first track");
+  set(artist, l.map((x) => x.artist).filter(Boolean).join("  ×  "));
+  set(next, off ? `UP NEXT · ${loaded[off]!.name}` : "");
+  if (key && key !== lastOnAir) {
+    for (const n of names) if (!played.some((h) => h.name === n)) {
+      played.push({ name: n, at: Date.now() });
+      const li = document.createElement("li");
+      const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      li.innerHTML = `<span class="mono tiny muted">${time}</span> <span>${escapeHtml(n)}</span> <button type="button" class="linkbtn" data-find="${escapeHtml(n)}">find it</button>`;
+      $("#historyList").appendChild(li);
+    }
+    lastOnAir = key;
+    // The lock screen and Control Center show it too.
+    if ("mediaSession" in navigator && names.length) {
+      const l = label(names[names.length - 1]);
+      try { navigator.mediaSession.metadata = new MediaMetadata({ title: l.title, artist: l.artist || "live on amp", album: "amp · live" }); } catch { /* not supported */ }
+    }
+  }
+}
+
 /** MASTER TEMPO for a deck; the choice is remembered for next time. */
 function toggleMasterTempo(ch: Ch): void {
   const on = !decks[ch].masterTempo;
@@ -1926,6 +2085,7 @@ function roomChrome(): void {
     const djs = s.peers.length;
     $("#listenStatus").textContent = state || (djs ? `LIVE · ${djs === 2 ? "back to back" : "1 DJ"} · ${crowd}` : "waiting for the DJs");
   }
+  chatChrome();
   midiChrome();
 }
 
@@ -2020,6 +2180,10 @@ function wireKeys(): void {
   document.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || !decks) return;
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if (typing && (e.target as HTMLElement).id !== "search") {
+      if (e.key === "Escape") { (e.target as HTMLElement).blur(); $("main.deck").dataset.chat = ""; }
+      return; // the chat box: keys are just typing
+    }
     if (typing) {
       // In the search box: arrows and enter still pick and load; esc leaves it.
       if (e.key === "Escape") { (e.target as HTMLElement).blur(); e.preventDefault(); }
@@ -2034,7 +2198,7 @@ function wireKeys(): void {
       return;
     }
     if (e.key === "?") { sheet($("#keysSheet").hidden); e.preventDefault(); return; }
-    if (e.key === "Escape") { sheet(false); $("#accountSheet").hidden = true; $("#sheet").hidden = true; return; }
+    if (e.key === "Escape") { sheet(false); $("#accountSheet").hidden = true; $("#sheet").hidden = true; $("main.deck").dataset.chat = ""; return; }
     if (!$("#keysSheet").hidden || !$("#accountSheet").hidden || !$("#sheet").hidden) return;
     if (!$("main.deck") || $("main.deck").offsetParent === null) return;
 
