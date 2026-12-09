@@ -11,7 +11,7 @@
  * pointer and treat pointercancel as a release, nothing is selectable.
  */
 import { analyse, toAnalysisPcm } from "./analysis/client";
-import type { AnalysisResult } from "./analysis/types";
+import { ANALYSIS_VERSION, type AnalysisResult } from "./analysis/types";
 import { Deck, SECONDS_PER_TURN, type Loop } from "./deck/engine";
 import { Jog } from "./deck/jog";
 import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
@@ -481,9 +481,9 @@ function buildScreen(): void {
     listAction(b);
   });
   list.addEventListener("click", (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-load],[data-remove],[data-reopen],[data-forget]");
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-load],[data-remove],[data-reopen],[data-forget],[data-pick]");
     if (!b || b.disabled) return;
-    if (b.dataset.reopen !== undefined || b.dataset.forget !== undefined) listAction(b); // permission prompt: needs the click
+    if (b.dataset.reopen !== undefined || b.dataset.forget !== undefined || b.dataset.pick !== undefined) listAction(b); // pickers need the click // permission prompt: needs the click
     else if (e.detail === 0) listAction(b); // keyboard
   });
   // Mixer: knobs turn with an up/down drag; faders and crossfader follow the finger.
@@ -537,12 +537,19 @@ function buildScreen(): void {
   selectDeck("a");
 }
 
+/** Decks, mixer and library all on one screen (no DECK / BROWSE switching). */
+let one = false;
+const libraryShown = () => tab === "BROWSE" || one;
+
 function applyLayout(): void {
   const next = pickLayout();
   const main = $("main.deck");
   if (!main) return;
   layout = next;
   main.dataset.layout = layout;
+  // A laptop or bigger: one screen, as in rekordbox's performance view: both decks, the mixer between them, the library below.
+  one = layout === "booth" && innerWidth >= 1180 && innerHeight >= 780;
+  main.dataset.one = one ? "1" : "";
   if (layout === "booth" && tab === "MIX") tab = "DECK"; // the mixer is always out in the booth
   midiChrome();
   showTab();
@@ -552,7 +559,7 @@ function selectDeck(ch: Ch): void {
   cur = ch;
   $("main.deck").dataset.cur = ch;
   $$("[data-deck]").forEach((b) => b.classList.toggle("on", b.dataset.deck === ch));
-  if (tab === "BROWSE") renderList();
+  if (libraryShown()) renderList();
   refresh();
 }
 
@@ -562,7 +569,7 @@ function showTab(): void {
   $("#browseNote").textContent = session
     ? "LOAD sends one of your tracks to the room (20 MB at most) so your partner and the listeners hear it. tracks your partner played are listed too."
     : "";
-  if (tab === "BROWSE") {
+  if (libraryShown()) {
     renderList();
     if (dropboxAvailable()) void preloadDropbox().catch(() => {});
     if (driveAvailable()) void preloadDrive().catch(() => {});
@@ -1122,7 +1129,9 @@ const analysing = new Set<Track>();
 /** Tries per track, so a crash is retried once and a file that can never be read isn't retried forever. */
 const tries = new WeakMap<Track, number>();
 /** Waiting for analysis: shown as such in the list. */
-const queued = (t: Track) => !!t.read && !t.analysis && (tries.get(t) ?? 0) < 2 && !t.status.startsWith("this file");
+/** Made by this version of the analysis (an older one still shows, and is redone in the background). */
+const current = (a: AnalysisResult | null | undefined) => !!a && a.v === ANALYSIS_VERSION;
+const queued = (t: Track) => !!t.read && !current(t.analysis) && (tries.get(t) ?? 0) < 2 && !t.status.startsWith("this file");
 
 /**
  * Analyse every track that has no analysis yet, one at a time, whatever screen is
@@ -1139,7 +1148,8 @@ async function fillAnalyses(): Promise<void> {
       if (!t) break;
       tries.set(t, (tries.get(t) ?? 0) + 1);
       try {
-        const cached = t.key ? (await getAnalysis(t.key).catch(() => null)) ?? (account.signedIn ? await pullAnalysis(t.key) : null) : null;
+        const local = t.key ? await getAnalysis(t.key).catch(() => null) : null;
+        const cached = current(local) ? local : t.key && account.signedIn ? await pullAnalysis(t.key).then((a) => (current(a) ? a : null)) : null;
         if (cached && t.key) void putAnalysis(t.key, cached).catch(() => {});
         if (cached) { t.analysis = cached; gridChanged(t); renderList(); continue; }
         let buf: AudioBuffer;
@@ -1174,7 +1184,7 @@ function gridChanged(t: Track): void {
 
 /** BPM, beat grid, key and waveform for a track, kept on the device for next time. */
 async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
-  if (t.analysis || analysing.has(t)) return;
+  if (current(t.analysis) || analysing.has(t)) return;
   analysing.add(t);
   t.status = "finding the BPM and beat grid…";
   renderList();
@@ -1477,6 +1487,7 @@ function listAction(b: HTMLElement): void {
     if (t?.crate) void deleteFromCrate(t);
     else if (t) removeYours(t);
   }
+  else if (d.pick) document.querySelector<HTMLElement>(d.pick)?.click();
   else if (d.reopen) {
     const f = reopen.find((x) => x.name === d.reopen);
     if (f) void folderAllowed(f.handle, true).then((ok) => { if (ok) void openFolder(f.handle); });
@@ -1535,7 +1546,9 @@ function renderList(): void {
   if (yours.length) html += (session ? head(`YOUR TRACKS · ${yours.length}`) : "") + yours.map(row).join("");
   if (room.length) html += head(`PLAYED IN THE ROOM · ${room.length}`) + room.map(row).join("");
   if (!yours.length && !room.length && !reopen.length) {
-    html += `<p class="muted small empty">${q ? "nothing matches." : canPickFolders() ? "no tracks yet. add a folder of tracks, or single tracks, below." : "no tracks yet. add tracks below."}</p>`;
+    html += q ? `<p class="muted small empty">nothing matches “${escapeHtml(q)}”.</p>`
+      : `<div class="emptylib"><p>your tracks go here. amp reads them where they are and finds each one's BPM, key and beat grid before you load it.</p>
+        <div class="emptyacts"><button type="button" class="btn fg" data-pick="${canPickFolders() ? "#addFolder" : "#addFile"}">${canPickFolders() ? "add a folder of tracks" : "add tracks"}</button>${account.signedIn ? "" : `<button type="button" class="btn ghost" data-pick="#accountBtn">sign in to bring your library</button>`}</div></div>`;
   }
   if (html === lastList) return;
   lastList = html;
@@ -1723,9 +1736,9 @@ function wireKeys(): void {
       if (next) { tab = next.dataset.tab as typeof tab; showTab(); }
       e.preventDefault(); return;
     }
-    if (e.key === "/") { if (tab !== "BROWSE") { tab = "BROWSE"; showTab(); } $<HTMLInputElement>("#search").focus(); e.preventDefault(); return; }
+    if (e.key === "/") { if (!libraryShown()) { tab = "BROWSE"; showTab(); } $<HTMLInputElement>("#search").focus(); e.preventDefault(); return; }
     if (tab === "BROWSE" || layout === "booth") {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") { if (tab !== "BROWSE") { tab = "BROWSE"; showTab(); } movePick(e.key === "ArrowDown" ? 1 : -1); e.preventDefault(); return; }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { if (!libraryShown()) { tab = "BROWSE"; showTab(); } movePick(e.key === "ArrowDown" ? 1 : -1); e.preventDefault(); return; }
       if (e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { loadPicked(e.key === "ArrowLeft" ? "a" : "b"); e.preventDefault(); return; }
       if (e.key === "Enter" && picked) { loadPicked(cur); e.preventDefault(); return; }
     }
@@ -1999,7 +2012,7 @@ function refresh(): void {
   const split = $("[data-split]");
   split.classList.toggle("on", mixer.phones.split);
   split.setAttribute("aria-pressed", String(mixer.phones.split));
-  if (tab === "BROWSE") renderList();
+  if (libraryShown()) renderList();
 }
 
 let lastSize = "";

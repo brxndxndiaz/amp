@@ -247,6 +247,66 @@ main[data-layout=booth] .right{grid-area:right}
 }
 main[data-layout=booth][data-tab=BROWSE] .waves{grid-area:waves}
 
+/* one screen (a laptop or bigger): waveforms, then deck A · mixer · deck B, then the library. No DECK / BROWSE tabs. */
+main[data-one="1"]{grid-template-columns:minmax(0,1fr) minmax(270px,300px) minmax(0,1fr);
+  grid-template-rows:auto auto auto auto minmax(0,1fr);
+  grid-template-areas:"top top top" "waves waves waves" "heada . headb" "bodya mix bodyb" "browse browse browse";gap:8px 16px}
+main[data-one="1"] .top .tabs{display:none}
+main[data-one="1"] :is(.part,.mixview){display:flex!important}
+main[data-one="1"] .body{display:grid!important}
+main[data-one="1"] .head{align-self:end;gap:6px}
+main[data-one="1"] .headtop{display:none}
+main[data-one="1"] .head{border-top:2px solid var(--deck);padding-top:6px}
+main[data-one="1"] .bpm{font-size:24px}
+main[data-one="1"] .browseview{grid-area:browse!important;display:flex!important;gap:8px}
+main[data-one="1"] .zoom{height:clamp(90px,13vh,160px)}
+main[data-one="1"] .waves{gap:4px}
+main[data-one="1"] .phasebar{height:8px}
+main[data-one="1"] .overview{height:20px}
+/* a deck: CUE and PLAY, the jog, hot cues over loops, SYNC and tempo */
+main[data-one="1"] .body{grid-template-columns:auto minmax(140px,1fr) minmax(112px,160px) 52px;grid-template-rows:1fr 1fr;min-height:clamp(170px,24vh,260px);align-self:stretch;
+  grid-template-areas:"left jog hot right" "left jog loop right";gap:6px 12px;align-items:stretch;min-height:0}
+main[data-one="1"] .body .controls{display:contents}
+main[data-one="1"] .left{grid-area:left;flex-direction:column;justify-content:center;gap:10px;width:auto}
+main[data-one="1"] .round{width:56px;height:56px}
+main[data-one="1"] .jog{grid-area:jog;width:auto;height:100%;max-width:100%;min-height:0;aspect-ratio:1;justify-self:center;align-self:center}
+main[data-one="1"] .hotcues{grid-area:hot;grid-template-columns:1fr 1fr;gap:6px;align-self:end}
+main[data-one="1"] .loops{grid-area:loop;grid-template-columns:1fr 1fr;gap:6px;align-self:start}
+main[data-one="1"] .loops>span{display:none}
+main[data-one="1"] :is(.hot,.loopbtn){height:30px;font-size:12px}
+main[data-one="1"] .right{grid-area:right;justify-content:flex-start;gap:6px;min-height:0}
+main[data-one="1"] .right>.tiny{display:none}
+main[data-one="1"] .right .mini{width:52px;height:28px}
+main[data-one="1"] .fader{flex:1 1 auto;height:auto;min-height:0;max-height:none}
+/* the mixer, compact: each channel's knobs beside its fader */
+main[data-one="1"] .mixview{gap:6px;justify-content:flex-end}
+main[data-one="1"] .strips{flex:none}
+main[data-one="1"] .strip{height:168px}
+main[data-one="1"] .strips{min-height:0;gap:6px}
+main[data-one="1"] .strip{display:grid;grid-template-columns:auto 40px;grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"name name" "knobs chan" "pfl chan";gap:4px 6px;padding:6px 8px;align-items:center;justify-items:center;min-height:0}
+main[data-one="1"] .strip .deckname{grid-area:name;font-size:11px}
+main[data-one="1"] .strip .onair{display:none}
+main[data-one="1"] .knobs{grid-area:knobs;display:grid;grid-template-columns:1fr 1fr;gap:2px 6px}
+main[data-one="1"][data-layout=booth] canvas.knob{width:30px;height:30px}
+main[data-one="1"] .knobwrap .tiny{font-size:9px}
+main[data-one="1"] .pfl{grid-area:pfl;height:26px;width:100%;font-size:11px}
+main[data-one="1"] .chan{grid-area:2/2/4/3;align-self:stretch;justify-self:stretch;height:auto;min-height:96px;max-height:none;margin:0;gap:3px;justify-content:center}
+main[data-one="1"] .chan .vfader{width:30px}
+main[data-one="1"] .chan .vfader .track{left:13px}
+main[data-one="1"] .chan .vfader .knob2{left:3px;right:3px}
+main[data-one="1"] .phones{padding:4px 8px}
+main[data-one="1"][data-layout=booth] .phones canvas.knob{width:28px;height:28px}
+main[data-one="1"] .xwrap{gap:4px;margin:0}
+/* the library: a slimmer bar */
+main[data-one="1"] .searchbox{height:40px;border-radius:12px}
+main[data-one="1"] .add{height:40px;width:auto;flex-direction:row;gap:6px;padding:0 12px;border-radius:12px}
+main[data-one="1"] .add svg{height:16px}
+main[data-one="1"] .item{padding:5px 2px}
+main[data-one="1"] .cover{width:38px;height:38px}
+main[data-one="1"] .item,main[data-one="1"] .cols{grid-template-columns:38px minmax(0,1fr) 64px 44px 52px var(--acts,216px)}
+main[data-one="1"] .slot{height:34px}
+main[data-one="1"] .rm{height:34px}
+
 /* landscape (phone on its side): decks side by side, mixer as a tab, everything sized by height */
 main[data-layout=landscape]{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr);
   grid-template-areas:"top top" "waves waves" "heada headb" "bodya bodyb";gap:6px 16px;padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:calc(8px + env(safe-area-inset-bottom))}
@@ -367,6 +427,10 @@ main[data-layout=phone] .headtop .lamp{display:none}
 .sheetcard{width:100%;max-width:520px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:16px;display:flex;flex-direction:column;gap:12px}
 .linkrow{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:14px;padding:10px}
 .linkrow[hidden]{display:none}
+.emptylib{display:flex;flex-direction:column;align-items:flex-start;gap:14px;padding:28px 4px;max-width:560px}
+.emptylib p{margin:0;color:var(--muted);line-height:1.5}
+.emptyacts{display:flex;gap:10px;flex-wrap:wrap}
+.emptyacts .btn{width:auto;padding:0 20px}
 .item.picked{background:color-mix(in srgb,var(--fg) 7%,transparent);box-shadow:inset 3px 0 0 var(--fg)}
 .keyscard{max-width:640px;max-height:calc(100dvh - 32px);overflow:auto}
 .keys{width:100%;border-collapse:collapse}

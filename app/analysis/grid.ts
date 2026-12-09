@@ -32,15 +32,33 @@ export function fitGrid(ticks: number[], bpm: number, confidence: number, pcm: F
   let exactBpm = 60 / period;
   while (exactBpm < 70) { exactBpm *= 2; period /= 2; }
   while (exactBpm > 180) { exactBpm /= 2; period *= 2; }
-  let first = ((origin % period) + period) % period;
-
-  // How well the detected beats agree with one straight grid.
-  let hits = 0;
-  for (const t of ticks) {
-    const k = Math.round((t - first) / period);
-    if (Math.abs(t - (first + k * period)) < 0.02) hits++;
+  // How well the detected beats agree with one straight grid of this period.
+  const fitFor = (p: number): { origin: number; fit: number } => {
+    // the grid's start for this period: the beats it numbers, on average
+    let sum = 0, n = 0;
+    for (const t of ticks) {
+      const k = Math.round((t - origin) / period);
+      sum += t - k * p; n++;
+    }
+    const o = sum / n;
+    let hits = 0;
+    for (const t of ticks) {
+      const k = Math.round((t - o) / p);
+      if (Math.abs(t - (o + k * p)) < 0.02) hits++;
+    }
+    return { origin: o, fit: hits / ticks.length };
+  };
+  // Music made in a DAW sits on a whole BPM (sometimes a half). The fitted tempo is a
+  // hair off that (144.49 for a 144.5 or 144 track), and a hair is enough to drift
+  // over a few minutes: take the round tempo whenever it fits the beats as well.
+  const exact = fitFor(period);
+  let fit = exact.fit;
+  for (const round of [Math.round(exactBpm), Math.round(exactBpm * 2) / 2]) {
+    if (Math.abs(round - exactBpm) > 0.4) continue;
+    const tried = fitFor(60 / round);
+    if (tried.fit >= exact.fit - 0.03) { exactBpm = round; period = 60 / round; origin = tried.origin; fit = tried.fit; break; }
   }
-  const fit = hits / ticks.length;
+  let first = ((origin % period) + period) % period;
   // Beat trackers sometimes lock onto the off-beat (the hats). In dance music
   // the kick is on the beat, so keep whichever phase has more low end.
   if (lowOnsets(pcm, sr, first + period / 2, period) > lowOnsets(pcm, sr, first, period) * 1.15) {
@@ -60,7 +78,8 @@ export function fitGrid(ticks: number[], bpm: number, confidence: number, pcm: F
     downbeat: downbeat(pcm, sr, first, period),
     fit,
     confidence,
-    unsure: fit < 0.8 || confidence < 2,
+    // Only when the beats really don't sit on one grid (live drums, tempo changes): most real tracks fit loosely.
+    unsure: fit < 0.55 && confidence < 1.5,
   };
 }
 

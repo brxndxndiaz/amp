@@ -10,7 +10,7 @@ import { EssentiaWASM } from "essentia.js/dist/essentia-wasm.es.js";
 import Essentia from "essentia.js/dist/essentia.js-core.es.js";
 
 import { fitGrid, toKeyCode } from "./grid";
-import type { AnalysisResult } from "./types";
+import { ANALYSIS_VERSION, type AnalysisResult } from "./types";
 
 const SR = 44100;
 /** Samples per waveform point: about 2.9 ms, finer than a screen pixel at 8 beats. */
@@ -35,6 +35,7 @@ self.onmessage = (e: MessageEvent<{ pcm: Float32Array }>) => {
   signal.delete?.();
 
   const result: AnalysisResult = {
+    v: ANALYSIS_VERSION,
     grid,
     key: { name: `${k.key} ${k.scale}`, code: toKeyCode(k.key, k.scale), strength: k.strength },
     bands,

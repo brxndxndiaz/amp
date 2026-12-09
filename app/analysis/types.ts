@@ -9,7 +9,12 @@ export interface FittedGrid extends Grid {
   unsure: boolean;
 }
 
+/** Bumped when analysis changes, so tracks analysed before are analysed again. */
+export const ANALYSIS_VERSION = 2;
+
 export interface AnalysisResult {
+  /** ANALYSIS_VERSION when this was made (none: version 1). */
+  v?: number;
   grid: FittedGrid | null;
   key: { name: string; code: string; strength: number };
   bands: { low: Uint8Array; mid: Uint8Array; high: Uint8Array };
