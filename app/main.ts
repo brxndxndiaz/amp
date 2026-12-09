@@ -389,6 +389,8 @@ function buildScreen(): void {
   </section>
   </section>
   <section class="waves"><div class="floaters" id="floaters" aria-hidden="true"></div>
+    <div class="chatoverlay" id="chatOverlay" aria-live="polite"></div>
+    <form class="djsay" id="djSay" hidden autocomplete="off"><input id="djSayInput" maxlength="240" placeholder="say something to the room · ↵ send · esc close" aria-label="chat message"></form>
     <canvas id="zoom" class="zoom" aria-label="both decks, zoomed to 8 beats"></canvas>
     <div class="phase"><span class="mono small muted">PHASE</span><canvas id="phase" class="phasebar"></canvas><span id="phaseText" class="mono small muted">—</span></div>
   </section>
@@ -1276,7 +1278,7 @@ function watchForUpdates(): void {
 
 // ---------- the room's chat, reactions, now playing and tracklist ----------
 const chatLines: ChatLine[] = [];
-let unread = 0;
+let lastFloat = 0;
 /** Your name in the chat: one you picked, else your account's first name, else a guest number kept on this device. */
 function chatName(): string {
   try {
@@ -1304,13 +1306,40 @@ function addChat(line: ChatLine): void {
   log.appendChild(p);
   while (log.children.length > 200) log.firstElementChild!.remove();
   log.scrollTop = log.scrollHeight;
-  const social = $("#social");
-  if (!line.self && (social.hidden || social.offsetParent === null || $("main.deck").dataset.chat !== "open") && session?.role === "dj") { unread++; chatChrome(); }
+  // DJs: like a stream overlay, over the waveforms. Lines fade on their own; nothing to open or close.
+  if (session?.role === "dj") {
+    const ov = document.querySelector("#chatOverlay");
+    if (ov) {
+      const q = document.createElement("p");
+      q.className = "ovline" + (line.dj ? " dj" : "") + (line.self ? " self" : "");
+      q.innerHTML = `<span class="who mono">${escapeHtml(line.name)}</span> ${escapeHtml(line.text)}`;
+      ov.appendChild(q);
+      while (ov.children.length > 6) ov.firstElementChild!.remove();
+      setTimeout(() => q.classList.add("gone"), 12_000);
+      setTimeout(() => q.remove(), 13_000);
+    }
+  }
+}
+/** DJs reply from the keyboard: ↵ opens a line over the waveforms, ↵ sends, esc closes. */
+function openDjSay(): void {
+  if (session?.role !== "dj" || session.mode !== "all") return;
+  const f = $("#djSay");
+  f.hidden = false;
+  $<HTMLInputElement>("#djSayInput").focus();
+}
+function closeDjSay(): void {
+  const f = document.querySelector<HTMLElement>("#djSay");
+  if (!f) return;
+  f.hidden = true;
+  $<HTMLInputElement>("#djSayInput").value = "";
+  $<HTMLInputElement>("#djSayInput").blur();
 }
 /** A reaction floats up over the waveforms, for everyone. */
 function floatReaction(e: string, self: boolean): void {
   const box = document.querySelector<HTMLElement>("#floaters");
-  if (!box || box.childElementCount > 40) return;
+  // However big the crowd: at most a few at a time, a beat apart, so the DJ sees the mood without the noise.
+  if (!box || box.childElementCount >= 6 || (!self && performance.now() - lastFloat < 350)) return;
+  lastFloat = performance.now();
   const el = document.createElement("span");
   el.className = "floater" + (self ? " self" : "");
   el.textContent = e;
@@ -1328,8 +1357,7 @@ function chatChrome(): void {
   $$<HTMLElement>("[data-mode]").forEach((b) => { const on = b.dataset.mode === mode; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
   $("#modeRow").hidden = session?.role !== "dj";
   chip.hidden = session?.role !== "dj" || mode !== "all";
-  chip.textContent = unread ? `CHAT · ${unread}` : "CHAT";
-  chip.classList.toggle("on", unread > 0);
+  chip.textContent = "↵ CHAT";
   const nb = document.querySelector("#chatNameBtn");
   if (nb) nb.textContent = `${chatName()} · change`;
 }
@@ -1359,18 +1387,30 @@ function wireSocial(): void {
     session.say(text);
     input.value = "";
   });
-  $$<HTMLElement>("[data-react]").forEach((b) => press(b, () => session?.react(b.dataset.react!)));
+  $$<HTMLElement>("[data-react]").forEach((b) => press(b, () => {
+    if (!session || session.reactWait() > 0) return;
+    session.react(b.dataset.react!);
+    // The buttons rest for the cooldown, and show it.
+    const bar = $(".reactbar");
+    bar.classList.add("cooling");
+    bar.style.setProperty("--cool", `${RoomSession.REACT_COOLDOWN}ms`);
+    setTimeout(() => bar.classList.remove("cooling"), RoomSession.REACT_COOLDOWN);
+  }));
   $("#chatNameBtn").addEventListener("click", askName);
   $("#historyList").addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>("[data-find]");
     if (b) window.open(`https://open.spotify.com/search/${encodeURIComponent(b.dataset.find!.replace(/\s*\(.*?\)\s*/g, " "))}`, "_blank", "noopener");
   });
   $$<HTMLElement>("[data-mode]").forEach((b) => b.addEventListener("click", () => void session?.setMode(b.dataset.mode as SocialMode)));
-  $("#chatChip").addEventListener("click", () => {
-    main.dataset.chat = main.dataset.chat === "open" ? "" : "open";
-    unread = 0; chatChrome();
-    if (main.dataset.chat === "open") $<HTMLInputElement>("#chatInput").focus();
+  $("#chatChip").addEventListener("click", openDjSay);
+  $("#djSay").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const v = $<HTMLInputElement>("#djSayInput").value.trim();
+    if (v) session?.say(v);
+    closeDjSay();
   });
+  $("#djSayInput").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeDjSay(); } });
+  $("#djSayInput").addEventListener("blur", () => { if (!$<HTMLInputElement>("#djSayInput").value) $("#djSay").hidden = true; });
   chatChrome();
 }
 function askName(): void {
@@ -2162,7 +2202,7 @@ const KEYS_SHEET = (() => {
     ${row("tempo − · + (⇧ ×10)", k("a", "down") + "</kbd> <kbd>" + k("a", "up"), k("b", "down") + "</kbd> <kbd>" + k("b", "up"))}
     ${row("4-beat loop", k("a", "loop"), k("b", "loop"))}${row("headphones cue", k("a", "pfl"), k("b", "pfl"))}
     ${one("crossfader ← · → · centre", "<kbd>G</kbd> <kbd>H</kbd> · <kbd>⇧G</kbd> <kbd>⇧H</kbd> all the way · <kbd>B</kbd> centre")}
-    ${one("tracks: move · load on A · B", "<kbd>↑</kbd> <kbd>↓</kbd> · <kbd>⇧←</kbd> <kbd>⇧→</kbd> · <kbd>↵</kbd> the selected deck")}
+    ${one("tracks: move · load on A · B", "<kbd>↑</kbd> <kbd>↓</kbd> · <kbd>⇧←</kbd> <kbd>⇧→</kbd> (<kbd>↵</kbd> from the search box: the selected deck)")}${one("in a room: say something in the chat", "<kbd>↵</kbd>")}
     ${one("play / pause the selected deck", "<kbd>space</kbd>")}${one("search · leave it", "<kbd>/</kbd> · <kbd>esc</kbd>")}${one("next screen", "<kbd>tab</kbd>")}${one("this sheet", "<kbd>?</kbd>")}
   </tbody></table><p class="muted small">⇧ with a hot cue key clears it. keys follow where they sit, so they work the same on any keyboard layout.</p>`;
 })();
@@ -2245,9 +2285,8 @@ function wireKeys(): void {
     if (tab === "BROWSE" || layout === "booth") {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { if (!libraryShown()) { tab = "BROWSE"; showTab(); } movePick(e.key === "ArrowDown" ? 1 : -1); e.preventDefault(); return; }
       if (e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { loadPicked(e.key === "ArrowLeft" ? "a" : "b"); e.preventDefault(); return; }
-      if (e.key === "Enter" && picked) { loadPicked(cur); e.preventDefault(); return; }
     }
-    if (e.key === "Enter") { e.preventDefault(); return; }
+    if (e.key === "Enter") { e.preventDefault(); if (session?.role === "dj") openDjSay(); return; }
 
     // The mixer.
     const xf = (v: number) => midiHost.set("xfader", undefined, Math.max(-1, Math.min(1, v)));

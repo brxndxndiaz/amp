@@ -139,6 +139,7 @@ export class RoomSession {
   private saidN = 0;
   private seen = new Set<string>();
   private reacted = new Map<string, number>();
+  private reactShown = new Map<string, number>();
   /** Chat setting: the newest any DJ signed. */
   mode: SocialMode = "all";
   private modeAt = 0;
@@ -264,16 +265,27 @@ export class RoomSession {
     this.pushSocial();
   }
 
+  private lastSay = 0;
   say(text: string): void {
     const m = text.trim().slice(0, 240);
-    if (!m) return;
+    if (!m || Date.now() - this.lastSay < 1000) return; // a message a second at most
+    this.lastSay = Date.now();
     const said = [...(this.social.s ?? []), { i: Date.now() * 10 + (++this.saidN % 10), t: Math.round(serverNow()), m }];
     this.social.s = said.slice(-6);
     this.pushSocial();
   }
 
+  /** One reaction every few seconds per person, so a crowd can't turn the DJ's screen into confetti. */
+  static readonly REACT_COOLDOWN = 3000;
+  private lastReact = 0;
+  /** Milliseconds until this phone may react again (0 = now). */
+  reactWait(): number {
+    return Math.max(0, this.lastReact + RoomSession.REACT_COOLDOWN - Date.now());
+  }
+
   react(emoji: string): void {
-    if (!REACTIONS.includes(emoji)) return;
+    if (!REACTIONS.includes(emoji) || this.reactWait() > 0) return;
+    this.lastReact = Date.now();
     this.social.x = { i: Date.now(), e: emoji };
     this.pushSocial();
   }
@@ -304,7 +316,11 @@ export class RoomSession {
     const xi = p.x && typeof p.x.i === "number" ? p.x.i : 0;
     if (!this.reacted.has(clientId)) { this.reacted.set(clientId, self ? -1 : xi); if (!self) return; }
     const last = this.reacted.get(clientId);
-    if (xi && xi !== last && p.x && REACTIONS.includes(p.x.e)) { this.reacted.set(clientId, xi); this.host.react?.(p.x.e, self); }
+    if (xi && xi !== last && p.x && REACTIONS.includes(p.x.e)) {
+      this.reacted.set(clientId, xi);
+      const prev = this.reactShown.get(clientId) ?? 0;
+      if (self || Date.now() - prev >= RoomSession.REACT_COOLDOWN - 200) { this.reactShown.set(clientId, Date.now()); this.host.react?.(p.x.e, self); }
+    }
   }
 
   /** Messages that arrived while chat was off stay unseen-as-news later. */
