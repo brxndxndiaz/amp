@@ -18,6 +18,8 @@ import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
 import type { Bind, Target } from "./midi/controllers";
 import { Mixer, type Ch, type ChannelState } from "./mix/mixer";
 import { downloadAnalysis, downloadAudio, listCrate, newTrackId, removeTrack, uploadTrack, TRACK_MAX, type CrateTrack } from "./room/crate";
+import { canPickFolders, canRememberFolders, folderAllowed, fromInput, naturally, pickFolder, scanFolder, type FoundFile } from "./library/folders";
+import { fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder, savedFolders } from "./library/store";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
 import { LISTEN_DELAY, RoomSession, type TrackRef } from "./room/session";
 import { serverNow } from "./sync/clock";
@@ -27,15 +29,29 @@ import { chooseFromDrive, driveAvailable, preloadDrive } from "./sources/gdrive"
 import { PALETTES, clock, drawJog, drawKnob, drawMeter, drawOverview, drawZoom, overviewImage } from "./ui/draw";
 
 interface Track {
-  /** "c:<id>" in the room's crate, or a random id for a local track when alone ("x:…" can't go on a deck). */
+  /** "c:<id>" in the room's crate, or a random id for one of your tracks on this device. */
   id: string;
   name: string;
   source: string;
+  /** Decoded audio: only kept while the track is on a deck. */
   buffer: AudioBuffer | null;
   analysis: AnalysisResult | null;
   status: string;
   /** In the crate: who added it (deck letter) and its size. */
   crate?: CrateTrack;
+  /** Your tracks: reads the file (from a folder, a file, or a Dropbox / Google Drive download). */
+  read?: () => Promise<Blob>;
+  size?: number;
+  /** Folder it was found in, for the list and search. */
+  path?: string;
+  /** Analysis cache key on this device (app/library/store.ts). */
+  key?: string;
+  /** Analysis tried (so a file that can't be read isn't tried forever). */
+  tried?: boolean;
+  /** In a room: the crate copy of this track, once it was sent. */
+  twin?: Track;
+  /** A crate track that is the room copy of one of this phone's own tracks. */
+  mine?: boolean;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -126,7 +142,8 @@ async function start(deferRoom = false): Promise<void> {
   jogs = { a: new Jog(() => decks.a), b: new Jog(() => decks.b) };
   buildScreen();
   if (Midi.supported()) { midi = new Midi(midiHost); midiChrome(); void midi.autoConnect(); }
-  (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, loaded, serverNow, get cur() { return cur; }, get session() { return session; }, get midi() { return midi; }, jogs };
+  if (!roomKeys || roomKeys.secret) void restoreFolders(); // listeners have no library
+  (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, loaded, serverNow, get cur() { return cur; }, get session() { return session; }, get midi() { return midi; }, jogs, send: (name: string) => { const t = library.find((x) => x.read && x.name === name); return t ? sendToRoom(t).then((c) => c?.id ?? null) : Promise.resolve(null); } };
   requestAnimationFrame(frame);
   if (roomKeys && !deferRoom) await joinRoom(false);
 }
@@ -201,6 +218,8 @@ function pickLayout(): Layout {
 const DROPBOX_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M6 1.807L0 5.629l6 3.822 6.001-3.822L6 1.807zM18 1.807l-6 3.822 6 3.822 6-3.822-6-3.822zM0 13.274l6 3.822 6.001-3.822L6 9.452l-6 3.822zM18 9.452l-6 3.822 6 3.822 6-3.822-6-3.822zM6 18.371l6.001 3.822 6-3.822-6-3.822L6 18.371z"/></svg>`;
 const DRIVE_ICON = `<svg width="22" height="20" viewBox="0 0 87.3 78" aria-hidden="true"><path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/><path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/><path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/><path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/><path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/><path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/></svg>`;
 const CONTROLLER_ICON = `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true"><rect x="1" y="1" width="18" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="6" cy="7" r="2.6" fill="currentColor"/><circle cx="14" cy="7" r="2.6" fill="currentColor"/></svg>`;
+const FOLDER_ICON = `<svg width="22" height="20" viewBox="0 0 24 22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M2 4.5A1.5 1.5 0 0 1 3.5 3H9l2.2 2.6H20.5A1.5 1.5 0 0 1 22 7.1V18.5A1.5 1.5 0 0 1 20.5 20h-17A1.5 1.5 0 0 1 2 18.5Z"/></svg>`;
+const FILES_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3" fill="currentColor"/><circle cx="18" cy="16" r="3" fill="currentColor"/></svg>`;
 const PHONES_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="2.5" y="14" width="5" height="8" rx="1.5" fill="currentColor"/><rect x="16.5" y="14" width="5" height="8" rx="1.5" fill="currentColor"/></svg>`;
 
 function head(ch: Ch): string {
@@ -290,14 +309,18 @@ function buildScreen(): void {
       <div class="xfader" id="xfader" aria-label="crossfader"><span class="track"></span><span class="zero"></span><span class="knob3"></span></div></div>
   </section>
   <section id="browseView" class="browseview">
+    <input type="search" id="search" class="search" placeholder="search your tracks" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="search tracks">
     <p class="muted small" id="browseNote"></p>
     <div id="list" class="list"></div>
     <div class="grow"></div>
     <div class="adds">
-      <div class="cloud"><button type="button" class="btn ghost" id="addDropbox" hidden>${DROPBOX_ICON}Dropbox</button><button type="button" class="btn ghost" id="addDrive" hidden>${DRIVE_ICON}Google Drive</button></div>
-      <button type="button" class="btn fg" id="addFile">add a track from this device</button>
+      <button type="button" class="add" id="addFolder">${FOLDER_ICON}<span>folder</span></button>
+      <button type="button" class="add" id="addFile">${FILES_ICON}<span>tracks</span></button>
+      <button type="button" class="add" id="addDropbox" hidden>${DROPBOX_ICON}<span>Dropbox</span></button>
+      <button type="button" class="add" id="addDrive" hidden>${DRIVE_ICON}<span>Drive</span></button>
     </div>
-    <input type="file" id="file" accept="audio/*" hidden>
+    <input type="file" id="file" accept="audio/*" multiple hidden>
+    <input type="file" id="folderInput" multiple webkitdirectory hidden>
   </section>
   <div class="sheet" id="sheet" hidden role="dialog" aria-label="room">
     <div class="sheetcard">
@@ -351,20 +374,43 @@ function buildScreen(): void {
   // These open a system window (file picker, Dropbox, Google). Phones only allow that
   // after a finished tap, so they act on click, not on pointerdown.
   $("#addFile").addEventListener("click", () => $<HTMLInputElement>("#file").click());
+  // A folder: Chrome and Edge on a computer remember it for next time; elsewhere the folder input lists it for this visit.
+  $<HTMLButtonElement>("#addFolder").hidden = !canPickFolders();
+  $("#addFolder").addEventListener("click", () => {
+    if (canRememberFolders()) void pickFolder().then((h) => { if (h) { void saveFolder(h); void openFolder(h); } });
+    else $<HTMLInputElement>("#folderInput").click();
+  });
+  for (const id of ["#file", "#folderInput"]) {
+    $<HTMLInputElement>(id).addEventListener("change", (e) => {
+      const input = e.target as HTMLInputElement;
+      if (input.files?.length) addFound(fromInput(input.files), id === "#file" ? "file" : "folder");
+      input.value = "";
+    });
+  }
   if (dropboxAvailable()) {
     const btn = $<HTMLButtonElement>("#addDropbox");
     btn.hidden = false;
-    btn.addEventListener("click", () => chooseFromDropbox((name, data) => void addData(name.replace(/\.[^.]+$/, ""), "from Dropbox", data)));
+    btn.addEventListener("click", () => chooseFromDropbox((name, data) => addDownload(name, "Dropbox", data)));
   }
   if (driveAvailable()) {
     const btn = $<HTMLButtonElement>("#addDrive");
     btn.hidden = false;
-    btn.addEventListener("click", () => chooseFromDrive((name, data) => void addData(name.replace(/\.[^.]+$/, ""), "from Google Drive", data)));
+    btn.addEventListener("click", () => chooseFromDrive((name, data) => addDownload(name, "Google Drive", data)));
   }
-  $<HTMLInputElement>("#file").addEventListener("change", (e) => {
-    const f = (e.target as HTMLInputElement).files?.[0];
-    if (f) void addFile(f);
-    (e.target as HTMLInputElement).value = "";
+  $<HTMLInputElement>("#search").addEventListener("input", () => renderList());
+  // The list: one handler for every row (a folder can list hundreds).
+  const list = $("#list");
+  list.addEventListener("pointerdown", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-load],[data-remove]");
+    if (!b || b.disabled) return;
+    e.preventDefault();
+    listAction(b);
+  });
+  list.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-load],[data-remove],[data-reopen],[data-forget]");
+    if (!b || b.disabled) return;
+    if (b.dataset.reopen !== undefined || b.dataset.forget !== undefined) listAction(b); // permission prompt: needs the click
+    else if (e.detail === 0) listAction(b); // keyboard
   });
   // Mixer: knobs turn with an up/down drag; faders and crossfader follow the finger.
   $$<HTMLCanvasElement>("[data-knob]").forEach((k) => {
@@ -419,7 +465,6 @@ function applyLayout(): void {
   layout = next;
   main.dataset.layout = layout;
   if (layout === "booth" && tab === "MIX") tab = "DECK"; // the mixer is always out in the booth
-  $("#addFile").textContent = layout === "phone" ? "add a track from this phone" : "add a track from this device";
   midiChrome();
   showTab();
 }
@@ -436,10 +481,8 @@ function showTab(): void {
   $("main.deck").dataset.tab = tab;
   $$(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === tab));
   $("#browseNote").textContent = session
-    ? `the room's crate. a track you add goes into the crate (20 MB at most) so your partner and every listener can play it. LOAD puts it on ${layout === "phone" ? "your deck" : "a deck you play"}, never on one that's playing.`
-    : layout === "phone"
-    ? "tracks on this phone, analysed here (BPM, beat grid, key). LOAD puts one on the deck you have selected, never on one that's playing."
-    : "tracks on this device, analysed here (BPM, beat grid, key). LOAD A or LOAD B puts one on that deck, never on one that's playing.";
+    ? "LOAD sends one of your tracks to the room (20 MB at most) so your partner and the listeners hear it. tracks your partner played are listed too."
+    : "";
   if (tab === "BROWSE") {
     renderList();
     if (dropboxAvailable()) void preloadDropbox().catch(() => {});
@@ -612,55 +655,211 @@ function sync(ch: Ch = cur): void {
 }
 
 // ---------- library ----------
-// Alone: tracks from this device. In a room: the room's crate. A track added in a room is uploaded to the crate so the
-// partner and every listener can play it; only crate tracks go on a deck there.
-async function addFile(f: File): Promise<void> {
-  await addData(f.name.replace(/\.[^.]+$/, ""), layout === "phone" ? "from this phone" : "from this device", f.arrayBuffer(), f.type);
+// Your tracks: files, folders, Dropbox and Google Drive. They stay on this device
+// and are read only to analyse or load them (a folder can hold hundreds); analyses
+// are remembered on the device (app/library/store.ts). In a room the list also has
+// the tracks your partner played; a track of yours goes into the room's crate when
+// you LOAD it, so your partner and every listener can play it.
+
+const fileName = (n: string) => n.replace(/\.[^.]+$/, "");
+
+/** Add files found in a folder or picked one by one (a file already listed is skipped). */
+function addFound(found: FoundFile[], source: string): void {
+  const have = new Set(library.map((t) => t.key).filter(Boolean));
+  for (const f of found) {
+    const key = fileKey(f.name, f.size, f.modified);
+    if (have.has(key)) continue;
+    have.add(key);
+    library.push({ id: crypto.randomUUID(), name: fileName(f.name), source, path: f.path, size: f.size, key, read: () => f.read(), buffer: null, analysis: null, status: "" });
+  }
+  renderList();
+  void fillAnalyses();
 }
 
-async function addData(name: string, source: string, data: Promise<ArrayBuffer>, type = ""): Promise<void> {
-  const inRoom = session?.role === "dj";
-  const t: Track = { id: inRoom ? "c:" + newTrackId() : crypto.randomUUID(), name, source, buffer: null, analysis: null, status: source.startsWith("from this") ? "reading…" : "downloading…" };
+/** Dropbox and Google Drive: the download starts now; the bytes are kept compressed until the track is used. */
+function addDownload(name: string, source: string, data: Promise<ArrayBuffer>): void {
+  const t: Track = { id: crypto.randomUUID(), name: fileName(name), source, buffer: null, analysis: null, status: "downloading…" };
   library.push(t);
   renderList();
-  try {
-    const bytes = await data;
-    if (inRoom && bytes.byteLength > TRACK_MAX) {
-      t.status = "too big for a room: 20 MB per track";
-      t.id = "x:" + t.id; // can't go on a deck here
-      renderList();
-      return;
-    }
-    // decodeAudioData takes the buffer away, so keep the bytes for the upload.
-    const keep = inRoom ? new Blob([bytes.slice(0)], { type: type || "application/octet-stream" }) : null;
-    t.status = "reading…";
+  data.then((bytes) => {
+    const blob = new Blob([bytes]);
+    t.size = blob.size;
+    t.key = fileKey(name, blob.size, 0);
+    if (library.some((x) => x !== t && x.key === t.key)) { library.splice(library.indexOf(t), 1); renderList(); return; }
+    t.read = () => Promise.resolve(blob);
+    t.status = "";
     renderList();
-    t.buffer = await ctx.decodeAudioData(bytes);
-    await analyseTrack(t);
-    if (inRoom && keep && t.analysis && roomKeys) {
-      const id = t.id.slice(2);
-      t.status = "uploading to the crate…";
-      renderList();
+    void fillAnalyses();
+  }).catch((e) => {
+    const m = (e as Error).message;
+    t.status = m.startsWith("Dropbox") || m.startsWith("Google Drive") ? m : "couldn't download this track";
+    renderList();
+  });
+}
+
+// ---------- folders ----------
+/** Remembered folders this browser needs a tap to open again. */
+const reopen: { name: string; handle: FileSystemDirectoryHandle }[] = [];
+
+async function openFolder(h: FileSystemDirectoryHandle): Promise<void> {
+  const i = reopen.findIndex((f) => f.name === h.name);
+  if (i >= 0) reopen.splice(i, 1);
+  $("#browseNote").textContent = `reading ${h.name}…`;
+  try {
+    addFound(await scanFolder(h, h.name), "folder");
+  } catch { /* the folder went away */ }
+  showTab();
+}
+
+/** At start: open remembered folders that still have permission, list the others with OPEN. */
+async function restoreFolders(): Promise<void> {
+  if (!canRememberFolders()) return;
+  for (const f of await savedFolders()) {
+    if (await folderAllowed(f.handle, false)) await openFolder(f.handle);
+    else if (!reopen.some((x) => x.name === f.name)) reopen.push(f);
+  }
+  renderList();
+}
+
+// ---------- analysis and audio ----------
+const onDeck = (t: Track) => (["a", "b"] as Ch[]).some((ch) => loaded[ch] === t || (t.twin && loaded[ch] === t.twin));
+const durationOf = (t: Track) => t.buffer?.duration ?? t.crate?.dur ?? (t.analysis ? (t.analysis.bands.low.length * t.analysis.block) / t.analysis.sampleRate : 0);
+
+async function decode(t: Track): Promise<AudioBuffer> {
+  const blob = await t.read!();
+  return ctx.decodeAudioData(await blob.arrayBuffer());
+}
+
+let filling = false;
+/** Analyse every track that has no analysis yet, one at a time; one seen before comes from the device's memory. */
+async function fillAnalyses(): Promise<void> {
+  if (filling) return;
+  filling = true;
+  try {
+    for (;;) {
+      const t = library.find((x) => x.read && !x.analysis && !x.status && !x.tried);
+      if (!t) break;
+      t.tried = true;
+      const cached = t.key ? await getAnalysis(t.key) : null;
+      if (cached) { t.analysis = cached; gridChanged(t); renderList(); continue; }
       try {
-        await uploadTrack(roomKeys, id, keep, {
-          name: t.name, by: session!.home, dur: Math.round(t.buffer.duration),
-          bpm: t.analysis.grid ? Math.round(t.analysis.grid.bpm * 100) / 100 : 0, key: t.analysis.key.code,
-        }, t.analysis, (f) => { t.status = `uploading to the crate… ${Math.round(f * 100)}%`; renderList(); });
-        t.status = "";
-        t.source = "in the crate";
-        session!.bumpCrate();
-        void refreshCrate();
-      } catch (e) {
-        t.status = (e as Error).message;
-        t.id = "x:" + t.id;
+        const buf = t.buffer ?? await decode(t);
+        if (onDeck(t)) t.buffer = buf;
+        await analyseTrack(t, buf);
+      } catch {
+        t.status = "this file can't be played";
       }
       renderList();
     }
-  } catch (e) {
-    const m = (e as Error).message;
-    t.status = m.startsWith("Dropbox") || m.startsWith("Google Drive") ? m : "this file can't be played";
-    renderList();
+  } finally {
+    filling = false;
   }
+}
+
+/** A track's grid arrived: decks that hold it get it. */
+function gridChanged(t: Track): void {
+  for (const ch of ["a", "b"] as Ch[]) {
+    if (loaded[ch] === t || (t.twin && loaded[ch] === t.twin)) {
+      decks[ch].setGrid(t.analysis?.grid ?? null);
+      overviews[ch] = null;
+    }
+  }
+  if (t.twin && !t.twin.analysis) t.twin.analysis = t.analysis;
+}
+
+/** BPM, beat grid, key and waveform for a track, kept on the device for next time. */
+async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
+  t.status = "finding the BPM and beat grid…";
+  renderList();
+  try {
+    const pcm = await toAnalysisPcm(buf);
+    t.analysis = await analyse(pcm, (stage) => {
+      if (stage === "grid") { t.status = "finding the key…"; renderList(); }
+    });
+    t.status = "";
+    if (t.key) void putAnalysis(t.key, t.analysis);
+    gridChanged(t);
+  } catch (e) {
+    t.status = "analysis failed: " + (e as Error).message;
+  }
+  renderList();
+  refresh();
+}
+
+const fetching = new Map<string, Promise<AudioBuffer>>();
+
+/** Make a track playable: decode one of yours, or download a crate track and its analysis. */
+function ensureBuffer(t: Track): Promise<AudioBuffer> {
+  if (t.buffer) return Promise.resolve(t.buffer);
+  const running = fetching.get(t.id);
+  if (running) return running;
+  const job = (async () => {
+    if (t.read) {
+      t.buffer = await decode(t);
+      if (!t.analysis && !t.status) void analyseTrack(t, t.buffer);
+      return t.buffer;
+    }
+    if (t.id.startsWith("c:") && roomKeys) {
+      const id = t.id.slice(2);
+      t.status = "downloading…";
+      renderList();
+      const [bytes, analysis] = await Promise.all([downloadAudio(roomKeys.id, id), downloadAnalysis(roomKeys.id, id)]);
+      t.buffer = await ctx.decodeAudioData(bytes);
+      t.status = "";
+      if (analysis) { t.analysis = analysis; renderList(); }
+      else void analyseTrack(t, t.buffer);
+      return t.buffer;
+    }
+    throw new Error("this track isn't on this phone");
+  })();
+  fetching.set(t.id, job);
+  job.catch(() => { t.status = "couldn't get this track"; renderList(); }).finally(() => fetching.delete(t.id));
+  return job;
+}
+
+/** A note on a track for a few seconds (it can't be loaded while the note shows). */
+function flash(t: Track, note: string): void {
+  t.status = note;
+  renderList();
+  setTimeout(() => { if (t.status === note) { t.status = ""; renderList(); } }, 4000);
+}
+
+const sending = new Map<Track, Promise<Track | null>>();
+/** In a room: put one of your tracks in the crate (once), so the partner and the listeners can play it. */
+function sendToRoom(t: Track): Promise<Track | null> {
+  if (t.twin) return Promise.resolve(t.twin);
+  const running = sending.get(t);
+  if (running) return running;
+  const job = (async (): Promise<Track | null> => {
+    if (!roomKeys || session?.role !== "dj" || !t.read) return null;
+    if ((t.size ?? 0) > TRACK_MAX) { flash(t, "too big for a room: 20 MB per track"); return null; }
+    try {
+      if (!t.analysis) await analyseTrack(t, t.buffer ?? (t.buffer = await decode(t)));
+      if (!t.analysis) return null;
+      const blob = await t.read();
+      const id = newTrackId();
+      t.status = "sending to the room…";
+      renderList();
+      await uploadTrack(roomKeys, id, blob, {
+        name: t.name, by: session.home, dur: Math.round(durationOf(t)),
+        bpm: t.analysis.grid ? Math.round(t.analysis.grid.bpm * 100) / 100 : 0, key: t.analysis.key.code,
+      }, t.analysis, (f) => { t.status = `sending to the room… ${Math.round(f * 100)}%`; renderList(); });
+      const c: Track = { id: "c:" + id, name: t.name, source: "in the room", buffer: t.buffer, analysis: t.analysis, status: "", mine: true };
+      library.push(c);
+      t.twin = c;
+      t.status = "";
+      session.bumpCrate();
+      void refreshCrate();
+      renderList();
+      return c;
+    } catch (e) {
+      flash(t, (e as Error).message || "couldn't send this track");
+      return null;
+    }
+  })();
+  sending.set(t, job);
+  void job.finally(() => sending.delete(t));
+  return job;
 }
 
 /** The room's crate, merged into the library: new tracks appear, removed ones go (unless on a deck). */
@@ -671,95 +870,57 @@ async function refreshCrate(): Promise<void> {
   const ids = new Set(tracks.map((c) => "c:" + c.id));
   for (const c of tracks) {
     const t = library.find((x) => x.id === "c:" + c.id);
-    if (t) { t.crate = c; if (!t.status.startsWith("uploading")) t.source = "in the crate"; continue; }
-    library.push({ id: "c:" + c.id, name: c.name, source: "in the crate", buffer: null, analysis: null, status: "", crate: c });
+    if (t) { t.crate = c; continue; }
+    library.push({ id: "c:" + c.id, name: c.name, source: "in the room", buffer: null, analysis: null, status: "", crate: c });
   }
   for (let i = library.length - 1; i >= 0; i--) {
     const t = library[i];
-    if (t.id.startsWith("c:") && t.crate && !ids.has(t.id) && loaded.a !== t && loaded.b !== t) library.splice(i, 1);
+    if (t.id.startsWith("c:") && t.crate && !ids.has(t.id) && !onDeck(t)) {
+      library.splice(i, 1);
+      for (const x of library) if (x.twin === t) x.twin = undefined;
+    }
   }
   renderList();
-}
-
-const fetching = new Map<string, Promise<AudioBuffer>>();
-
-/** Make a track playable: download a crate track and its analysis. */
-function ensureBuffer(t: Track): Promise<AudioBuffer> {
-  if (t.buffer) return Promise.resolve(t.buffer);
-  const running = fetching.get(t.id);
-  if (running) return running;
-  const job = (async () => {
-    if (t.id.startsWith("c:") && roomKeys) {
-      const id = t.id.slice(2);
-      t.status = "downloading…";
-      renderList();
-      const [bytes, analysis] = await Promise.all([downloadAudio(roomKeys.id, id), downloadAnalysis(roomKeys.id, id)]);
-      t.buffer = await ctx.decodeAudioData(bytes);
-      if (analysis) { t.analysis = analysis; t.status = ""; renderList(); }
-      else void analyseTrack(t);
-      return t.buffer;
-    }
-    throw new Error("this track isn't on this phone");
-  })();
-  fetching.set(t.id, job);
-  job.catch(() => { t.status = "couldn't get this track"; renderList(); }).finally(() => fetching.delete(t.id));
-  return job;
-}
-
-async function analyseTrack(t: Track): Promise<void> {
-  t.status = "finding the BPM and beat grid…";
-  renderList();
-  refresh();
-  try {
-    const pcm = await toAnalysisPcm(t.buffer!);
-    t.analysis = await analyse(pcm, (stage) => {
-      if (stage === "grid") t.status = "finding the key…";
-      renderList();
-      refresh();
-    });
-    t.status = "";
-    for (const ch of ["a", "b"] as Ch[]) {
-      if (loaded[ch] === t) {
-        decks[ch].setGrid(t.analysis.grid);
-        overviews[ch] = null;
-      }
-    }
-  } catch (e) {
-    t.status = "analysis failed: " + (e as Error).message;
-  }
-  renderList();
-  refresh();
 }
 
 async function loadTrack(t: Track, ch: Ch): Promise<void> {
   if (decks[ch].playing || !mine(ch)) return; // never on a deck that's playing, never on the partner's
-  if (session && !t.id.startsWith("c:")) return;
+  let use = t;
+  if (session) {
+    if (t.read) { const c = await sendToRoom(t); if (!c) return; use = c; }
+    else if (!t.id.startsWith("c:")) return;
+  }
   let buf: AudioBuffer;
-  try { buf = await ensureBuffer(t); } catch { return; }
+  try { buf = await ensureBuffer(use); } catch { return; }
   if (decks[ch].playing || !mine(ch)) return; // it may have changed while the track downloaded
+  setDeckTrack(ch, use, buf);
+  if (layout === "phone") { tab = "DECK"; showTab(); }
+  else refresh(); // wider screens stay in BROWSE: the waveforms above show it landed
+}
+
+/** Put a track on a deck; the track it replaces lets go of its audio unless the other deck has it. */
+function setDeckTrack(ch: Ch, t: Track, buf: AudioBuffer): void {
+  const old = loaded[ch];
   loaded[ch] = t;
   overviews[ch] = null;
   decks[ch].load(buf, t.analysis?.grid ?? null);
-  if (layout === "phone") { tab = "DECK"; showTab(); }
-  else refresh(); // wider screens stay in BROWSE: the waveforms above show it landed
+  if (old && old !== t && !onDeck(old)) {
+    old.buffer = null;
+    for (const x of library) if (x.twin === old) x.buffer = null;
+  }
+  renderList();
 }
 
 /** The partner's deck (or, for a listener, both): load what the room says is on it. */
 async function loadRemote(ch: Ch, ref: TrackRef): Promise<boolean> {
   let t = library.find((x) => x.id === ref.id);
-  if (!t) {
-    if (ref.id.startsWith("c:") && /^c:[a-z0-9]{12,32}$/.test(ref.id)) {
-      t = { id: ref.id, name: String(ref.name).slice(0, 120), source: "in the crate", buffer: null, analysis: null, status: "" };
-      library.push(t);
-    }
+  if (!t && ref.id.startsWith("c:") && /^c:[a-z0-9]{12,32}$/.test(ref.id)) {
+    t = { id: ref.id, name: String(ref.name).slice(0, 120), source: "in the room", buffer: null, analysis: null, status: "" };
+    library.push(t);
   }
   if (!t) return false;
   try {
-    const buf = await ensureBuffer(t);
-    loaded[ch] = t;
-    overviews[ch] = null;
-    decks[ch].load(buf, t.analysis?.grid ?? null);
-    renderList();
+    setDeckTrack(ch, t, await ensureBuffer(t));
     return true;
   } catch {
     return false;
@@ -767,7 +928,7 @@ async function loadRemote(ch: Ch, ref: TrackRef): Promise<boolean> {
 }
 
 async function deleteFromCrate(t: Track): Promise<void> {
-  if (!roomKeys || !t.id.startsWith("c:") || loaded.a === t || loaded.b === t) return;
+  if (!roomKeys || !t.id.startsWith("c:") || onDeck(t)) return;
   t.status = "removing…";
   renderList();
   try {
@@ -781,38 +942,59 @@ async function deleteFromCrate(t: Track): Promise<void> {
   renderList();
 }
 
+function listAction(b: HTMLElement): void {
+  const d = b.dataset;
+  if (d.load) { const t = library.find((x) => x.id === d.load); if (t) void loadTrack(t, d.to as Ch); }
+  else if (d.remove) { const t = library.find((x) => x.id === d.remove); if (t) void deleteFromCrate(t); }
+  else if (d.reopen) {
+    const f = reopen.find((x) => x.name === d.reopen);
+    if (f) void folderAllowed(f.handle, true).then((ok) => { if (ok) void openFolder(f.handle); });
+  } else if (d.forget) {
+    const i = reopen.findIndex((x) => x.name === d.forget);
+    if (i >= 0) { void forgetFolder(reopen[i].name); reopen.splice(i, 1); renderList(); }
+  }
+}
+
+let lastList = "";
 function renderList(): void {
   const list = document.querySelector("#list");
-  if (!list) return;
+  if (!list || !decks) return;
   // Phone: LOAD goes to the selected deck. Wider screens show both decks, so both buttons.
   // In a room, only decks this phone plays.
   const targets = (layout === "phone" ? [cur] : (["a", "b"] as Ch[])).filter((ch) => mine(ch));
-  const shown = session ? library.filter((t) => t.id.startsWith("c:") || t.id.startsWith("x:")) : library;
-  if (!shown.length) {
-    list.innerHTML = `<p class="muted small">${session ? "the crate is empty. add a track below: it goes up for your partner and the listeners." : "no tracks yet. add one below."}</p>`;
-    return;
-  }
-  list.innerHTML = shown.map((t) => {
+  const q = (document.querySelector<HTMLInputElement>("#search")?.value ?? "").trim().toLowerCase();
+  const match = (t: Track) => !q || `${t.name} ${t.path ?? ""}`.toLowerCase().includes(q);
+  const yours = library.filter((t) => !t.id.startsWith("c:") && match(t))
+    .sort((a, b) => naturally.compare(a.path ?? "", b.path ?? "") || naturally.compare(a.name, b.name));
+  const room = session ? library.filter((t) => t.id.startsWith("c:") && !t.mine && match(t)) : [];
+  const row = (t: Track) => {
     const a = t.analysis;
-    const dur = t.buffer?.duration ?? t.crate?.dur ?? 0;
+    const dur = durationOf(t);
+    const where = t.crate ? `played by ${t.crate.by ? "DJ " + t.crate.by.toUpperCase() : "a DJ"}` : t.path || t.source;
     const meta = t.status ? t.status
-      : a ? `${a.grid ? a.grid.bpm.toFixed(2) : "no beat"} · ${a.key.code} · ${clock(dur)}${a.grid?.unsure ? " · check grid" : ""}${t.crate ? " · crate" : ""}`
-      : t.crate ? `${t.crate.bpm ? t.crate.bpm.toFixed(2) : "no beat"} · ${t.crate.key || "--"} · ${clock(t.crate.dur)} · crate${t.crate.by ? ", added on " + t.crate.by.toUpperCase() : ""}`
-      : t.source;
-    const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] === t);
+      : a ? `${a.grid ? a.grid.bpm.toFixed(2) : "no beat"} · ${a.key.code} · ${clock(dur)}${a.grid?.unsure ? " · check grid" : ""} · ${where}`
+      : t.crate ? `${t.crate.bpm ? t.crate.bpm.toFixed(2) : "no beat"} · ${t.crate.key || "--"} · ${clock(t.crate.dur)} · ${where}`
+      : where;
+    const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] === t || (t.twin && loaded[ch] === t.twin));
     const tag = on.map((ch) => `<span class="mono small ${ch}">ON ${ch.toUpperCase()}</span>`).join(" ");
-    const usable = !t.id.startsWith("x:") && !t.status.startsWith("uploading") && !t.status.startsWith("reading") && !t.status.startsWith("downloading") && !t.status.startsWith("removing");
-    const actions = usable ? targets.filter((ch) => loaded[ch] !== t).map((ch) =>
-      `<button type="button" class="load ${ch}" data-load="${t.id}" data-to="${ch}" ${decks?.[ch].playing ? "disabled" : ""}>LOAD ${ch.toUpperCase()}</button>`).join("") : "";
-    const remove = session && t.id.startsWith("c:") && t.crate && !on.length && usable ? `<button type="button" class="mini" data-remove="${t.id}" aria-label="remove from the crate">✕</button>` : "";
+    const busy = t.status.startsWith("sending") || t.status.startsWith("reading") || t.status.startsWith("downloading") || t.status.startsWith("removing")
+      || t.status.startsWith("too big") || t.status.startsWith("couldn't") || t.status.startsWith("this file");
+    const actions = busy ? "" : targets.filter((ch) => !on.includes(ch)).map((ch) =>
+      `<button type="button" class="load ${ch}" data-load="${t.id}" data-to="${ch}" ${decks[ch].playing ? "disabled" : ""}>LOAD ${ch.toUpperCase()}</button>`).join("");
+    const remove = t.crate && !on.length && !busy ? `<button type="button" class="mini" data-remove="${t.id}" aria-label="remove from the room">✕</button>` : "";
     return `<div class="item"><div class="meta"><div class="name">${escapeHtml(t.name)}</div><div class="mono small muted">${escapeHtml(meta)}</div></div>${tag}${actions}${remove}</div>`;
-  }).join("");
-  list.querySelectorAll<HTMLButtonElement>("[data-load]").forEach((b) =>
-    press(b, () => void loadTrack(library.find((t) => t.id === b.dataset.load)!, b.dataset.to as Ch))
-  );
-  list.querySelectorAll<HTMLButtonElement>("[data-remove]").forEach((b) =>
-    press(b, () => { const t = library.find((x) => x.id === b.dataset.remove); if (t) void deleteFromCrate(t); })
-  );
+  };
+  const folders = reopen.map((f) => `<div class="item folder"><div class="meta"><div class="name">${FOLDER_ICON} ${escapeHtml(f.name)}</div><div class="mono small muted">your folder from last time</div></div><button type="button" class="load fg" data-reopen="${escapeHtml(f.name)}">OPEN</button><button type="button" class="mini" data-forget="${escapeHtml(f.name)}" aria-label="forget this folder">✕</button></div>`).join("");
+  const head = (s: string) => `<div class="listhead mono tiny muted">${s}</div>`;
+  let html = folders;
+  if (yours.length) html += (session ? head(`YOUR TRACKS · ${yours.length}`) : "") + yours.map(row).join("");
+  if (room.length) html += head(`PLAYED IN THE ROOM · ${room.length}`) + room.map(row).join("");
+  if (!yours.length && !room.length && !reopen.length) {
+    html += `<p class="muted small empty">${q ? "nothing matches." : canPickFolders() ? "no tracks yet. add a folder of tracks, or single tracks, below." : "no tracks yet. add tracks below."}</p>`;
+  }
+  if (html === lastList) return;
+  lastList = html;
+  list.innerHTML = html;
 }
 
 // ---------- room chrome ----------

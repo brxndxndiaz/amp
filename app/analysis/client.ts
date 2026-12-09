@@ -12,21 +12,30 @@ export async function toAnalysisPcm(buf: AudioBuffer): Promise<Float32Array> {
   return out.getChannelData(0).slice();
 }
 
-/** Runs the analysis worker once; the worker file loads only now (it carries Essentia's 2.5 MB). */
+/**
+ * One analysis worker, reused (it carries Essentia's 2.5 MB of WebAssembly), one
+ * track at a time. It's replaced every 25 tracks to give back Essentia's memory.
+ */
+let worker: Worker | null = null;
+let used = 0;
+let chain: Promise<unknown> = Promise.resolve();
+
 export function analyse(pcm: Float32Array, onStage: (stage: string) => void): Promise<AnalysisResult> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("/analysis.js", location.href));
-    worker.onmessage = (e) => {
+  const job = chain.then(() => new Promise<AnalysisResult>((resolve, reject) => {
+    if (!worker || used >= 25) { worker?.terminate(); worker = new Worker(new URL("/analysis.js", location.href)); used = 0; }
+    used++;
+    const w = worker;
+    w.onmessage = (e) => {
       if (e.data.stage) onStage(e.data.stage);
-      if (e.data.result) {
-        resolve(e.data.result as AnalysisResult);
-        worker.terminate();
-      }
+      if (e.data.result) resolve(e.data.result as AnalysisResult);
     };
-    worker.onerror = (e) => {
+    w.onerror = (e) => {
       reject(new Error(e.message || "analysis failed"));
-      worker.terminate();
+      w.terminate();
+      if (worker === w) worker = null;
     };
-    worker.postMessage({ pcm }, [pcm.buffer]);
-  });
+    w.postMessage({ pcm }, [pcm.buffer]);
+  }));
+  chain = job.catch(() => {});
+  return job;
 }
