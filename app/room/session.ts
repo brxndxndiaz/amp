@@ -34,7 +34,7 @@ const KEEPALIVE = 4000;
 const PUBLISH_GAP = 70;
 
 export interface TrackRef {
-  /** "demo-…" for a built-in track, "c:<id>" for one in the room's crate. */
+  /** "c:<id>": a track in the room's crate. */
   id: string;
   name: string;
 }
@@ -94,7 +94,7 @@ export interface SessionHost {
   mixer: Mixer;
   /** The track on a deck, as the room names it. */
   trackOn(ch: Ch): TrackRef | null;
-  /** Make a track playable here: render a demo or download it from the crate. Resolves when the deck can load it. */
+  /** Make a track playable here: download it from the crate. Resolves when the deck can load it. */
   loadRemote(ch: Ch, ref: TrackRef): Promise<boolean>;
   /** A DJ is dragging a mixer control on this phone right now. */
   touchingMixer(): boolean;

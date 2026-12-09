@@ -12,7 +12,6 @@
  */
 import { analyse, toAnalysisPcm } from "./analysis/client";
 import type { AnalysisResult } from "./analysis/types";
-import { DEMOS, renderDemo } from "./deck/demo";
 import { Deck } from "./deck/engine";
 import { Jog } from "./deck/jog";
 import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
@@ -28,7 +27,7 @@ import { chooseFromDrive, driveAvailable, preloadDrive } from "./sources/gdrive"
 import { PALETTES, clock, drawJog, drawKnob, drawMeter, drawOverview, drawZoom, overviewImage } from "./ui/draw";
 
 interface Track {
-  /** "demo-…" built in, "c:<id>" in the room's crate, or a random id for a local track when alone. */
+  /** "c:<id>" in the room's crate, or a random id for a local track when alone ("x:…" can't go on a deck). */
   id: string;
   name: string;
   source: string;
@@ -42,7 +41,7 @@ interface Track {
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const $$ = <T extends HTMLElement = HTMLElement>(sel: string) => Array.from(document.querySelectorAll(sel)) as T[];
 const app = $("#app");
-const library: Track[] = DEMOS.map((d) => ({ id: d.id, name: d.name, source: "built in", buffer: null, analysis: null, status: "" }));
+const library: Track[] = [];
 let ctx: AudioContext;
 let decks: Record<Ch, Deck>;
 let mixer: Mixer;
@@ -437,7 +436,7 @@ function showTab(): void {
   $("main.deck").dataset.tab = tab;
   $$(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === tab));
   $("#browseNote").textContent = session
-    ? `built-in demos and the room's crate. a track you add goes into the crate (20 MB at most) so your partner and every listener can play it. LOAD puts it on ${layout === "phone" ? "your deck" : "a deck you play"}, never on one that's playing.`
+    ? `the room's crate. a track you add goes into the crate (20 MB at most) so your partner and every listener can play it. LOAD puts it on ${layout === "phone" ? "your deck" : "a deck you play"}, never on one that's playing.`
     : layout === "phone"
     ? "tracks on this phone, analysed here (BPM, beat grid, key). LOAD puts one on the deck you have selected, never on one that's playing."
     : "tracks on this device, analysed here (BPM, beat grid, key). LOAD A or LOAD B puts one on that deck, never on one that's playing.";
@@ -613,8 +612,7 @@ function sync(ch: Ch = cur): void {
 }
 
 // ---------- library ----------
-// Alone: built-in demos and tracks from this device. In a room: built-in demos
-// and the room's crate. A track added in a room is uploaded to the crate so the
+// Alone: tracks from this device. In a room: the room's crate. A track added in a room is uploaded to the crate so the
 // partner and every listener can play it; only crate tracks go on a deck there.
 async function addFile(f: File): Promise<void> {
   await addData(f.name.replace(/\.[^.]+$/, ""), layout === "phone" ? "from this phone" : "from this device", f.arrayBuffer(), f.type);
@@ -685,19 +683,12 @@ async function refreshCrate(): Promise<void> {
 
 const fetching = new Map<string, Promise<AudioBuffer>>();
 
-/** Make a track playable: render a demo, or download a crate track and its analysis. */
+/** Make a track playable: download a crate track and its analysis. */
 function ensureBuffer(t: Track): Promise<AudioBuffer> {
   if (t.buffer) return Promise.resolve(t.buffer);
   const running = fetching.get(t.id);
   if (running) return running;
   const job = (async () => {
-    if (t.id.startsWith("demo-")) {
-      t.status = "rendering…";
-      renderList();
-      t.buffer = await renderDemo(DEMOS.find((d) => d.id === t.id)!);
-      void analyseTrack(t);
-      return t.buffer;
-    }
     if (t.id.startsWith("c:") && roomKeys) {
       const id = t.id.slice(2);
       t.status = "downloading…";
@@ -742,7 +733,7 @@ async function analyseTrack(t: Track): Promise<void> {
 
 async function loadTrack(t: Track, ch: Ch): Promise<void> {
   if (decks[ch].playing || !mine(ch)) return; // never on a deck that's playing, never on the partner's
-  if (session && !t.id.startsWith("demo-") && !t.id.startsWith("c:")) return;
+  if (session && !t.id.startsWith("c:")) return;
   let buf: AudioBuffer;
   try { buf = await ensureBuffer(t); } catch { return; }
   if (decks[ch].playing || !mine(ch)) return; // it may have changed while the track downloaded
@@ -757,8 +748,7 @@ async function loadTrack(t: Track, ch: Ch): Promise<void> {
 async function loadRemote(ch: Ch, ref: TrackRef): Promise<boolean> {
   let t = library.find((x) => x.id === ref.id);
   if (!t) {
-    if (ref.id.startsWith("demo-") && DEMOS.some((d) => d.id === ref.id)) t = library.find((x) => x.id === ref.id);
-    else if (ref.id.startsWith("c:") && /^c:[a-z0-9]{12,32}$/.test(ref.id)) {
+    if (ref.id.startsWith("c:") && /^c:[a-z0-9]{12,32}$/.test(ref.id)) {
       t = { id: ref.id, name: String(ref.name).slice(0, 120), source: "in the crate", buffer: null, analysis: null, status: "" };
       library.push(t);
     }
@@ -797,7 +787,11 @@ function renderList(): void {
   // Phone: LOAD goes to the selected deck. Wider screens show both decks, so both buttons.
   // In a room, only decks this phone plays.
   const targets = (layout === "phone" ? [cur] : (["a", "b"] as Ch[])).filter((ch) => mine(ch));
-  const shown = session ? library.filter((t) => t.id.startsWith("demo-") || t.id.startsWith("c:") || t.id.startsWith("x:")) : library;
+  const shown = session ? library.filter((t) => t.id.startsWith("c:") || t.id.startsWith("x:")) : library;
+  if (!shown.length) {
+    list.innerHTML = `<p class="muted small">${session ? "the crate is empty. add a track below: it goes up for your partner and the listeners." : "no tracks yet. add one below."}</p>`;
+    return;
+  }
   list.innerHTML = shown.map((t) => {
     const a = t.analysis;
     const dur = t.buffer?.duration ?? t.crate?.dur ?? 0;

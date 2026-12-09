@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>privacy · amp</title>
+<meta name="description" content="How amp handles your data: no accounts, no tracking; tracks stay on your device unless you add them to a room.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#15151A;color:#EDEDEA;font:16px/1.6 "Space Grotesk",system-ui,sans-serif}
+main{max-width:680px;margin:0 auto;padding:40px 22px 80px}
+h1{font-size:40px;font-weight:500;letter-spacing:-.02em;margin:0 0 4px}
+h2{font-size:20px;font-weight:500;margin:32px 0 6px}
+p,li{color:#C9C9C4}
+a{color:#EDEDEA}
+.muted{color:#8A8A94;font-size:14px}
+.home{display:inline-flex;align-items:center;gap:10px;text-decoration:none;font-size:20px;font-weight:500;margin-bottom:28px}
+.home svg{height:22px;width:auto}
+</style>
+</head>
+<body>
+<main>
+<a class="home" href="/"><svg viewBox="-55.5 -58 113 116" aria-hidden="true"><path d="M-4.5 -57 A50 50 0 0 0 -4.5 43 Z" fill="#FF7A3D"/><path d="M4.5 -43 A50 50 0 0 1 4.5 57 Z" fill="#4D7CFF"/></svg>amp</a>
+<h1>privacy</h1>
+<p class="muted">last updated 9 December 2026</p>
+<p>amp is a free, open-source DJ app made by Brandon Diaz. It runs in your browser at amp.brndndiaz.dev. This page says what amp does with your data. Questions: <a href="mailto:info@brndndiaz.dev">info@brndndiaz.dev</a>.</p>
+
+<h2>the short version</h2>
+<ul>
+<li>No accounts, no ads, no analytics, no tracking cookies.</li>
+<li>Playing alone, your tracks never leave your device.</li>
+<li>In a room, tracks you add are shared with the people in that room and deleted after 30 days.</li>
+<li>Google Drive and Dropbox only give amp the files you pick.</li>
+</ul>
+
+<h2>playing alone</h2>
+<p>Tracks you add from your device, Google Drive or Dropbox are read and analysed (BPM, beat grid, key) in your browser. They aren't uploaded anywhere and are gone when you close the page.</p>
+
+<h2>rooms</h2>
+<p>When you open or join a room, the state of the decks and the mixer (positions, tempo, EQ, which track is on which deck) is passed live between the people in the room through amp's server. It's held in memory while the room is open and never written to a database. Nothing is recorded.</p>
+<p>A track you add in a room is uploaded to that room's crate so the other DJ and the listeners can play it. The crate is stored with Cloudflare R2 and holds the audio file, its analysis, its file name, length, BPM and key, and which deck added it. Anyone with the room's DJ link or listen link can play it. A DJ in the room can remove a track; every track is deleted automatically 30 days after it was uploaded. Only add music you have the right to share with the people you invite.</p>
+<p>The room key in a DJ link stays in the part of the link after the #, which browsers don't send to servers.</p>
+
+<h2>Google Drive</h2>
+<p>If you choose "Google Drive", Google asks you to let amp see files you open with it (the <code>drive.file</code> permission). amp can't see anything else in your Drive. You pick tracks in Google's own picker, and your browser downloads only those files straight from Google. The access token Google gives amp stays in the page's memory: it isn't sent to amp's server, stored, or shared, and it ends when you close the page. If you add a picked track in a room, it's shared through the room's crate as described above, because you asked for that.</p>
+<p>amp's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. You can remove amp's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+
+<h2>Dropbox</h2>
+<p>If you choose "Dropbox", Dropbox's own chooser opens and gives amp a temporary link to the files you pick. Your browser downloads them from Dropbox. amp gets no access to the rest of your Dropbox.</p>
+
+<h2>on your device</h2>
+<p>amp keeps two small things in your browser: which deck you play in a room (for that tab only, so a reload keeps your deck), and any controls you teach a DJ controller with LEARN (so they work next time). A DJ controller talks to amp through your browser and nothing about it is sent to a server.</p>
+
+<h2>hosting</h2>
+<p>amp runs on Cloudflare, which handles the network traffic (including IP addresses) to deliver the site, under <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>. amp itself keeps no request logs.</p>
+
+<h2>changes</h2>
+<p>If this changes, this page changes, with a new date at the top. The code is public at <a href="https://github.com/brxndxndiaz/amp">github.com/brxndxndiaz/amp</a>.</p>
+
+</main>
+</body>
+</html>
