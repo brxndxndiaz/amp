@@ -22,6 +22,7 @@ import { canPickFolders, canRememberFolders, folderAllowed, fromInput, naturally
 import { dropTrack, fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder, savedFolders, saveSession, savedSession, savedTracks, saveTrack, type SavedTrack } from "./library/store";
 import { forget as forgetKept, keep, kept } from "./library/keep";
 import { TAGS_VERSION, readTags, thumbnail } from "./library/tags";
+import { parseRekordbox, rbKey, type RbTrack } from "./library/rekordbox";
 import { deleteAccount, googleSignIn, prepareGoogle, pullAnalysis, pullLibrary, pushAnalysis, pushLibrary, signIn, signOut, whoAmI, type Account, type LibraryDoc } from "./library/account";
 import type { PickedFile } from "./sources/dropbox";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
@@ -388,7 +389,7 @@ function buildScreen(): void {
       <label class="searchbox">${SEARCH_ICON}<input type="search" id="search" placeholder="search title, artist, album, folder" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="search tracks"></label>
       <div class="adds">
         <button type="button" class="add" id="addFolder">${FOLDER_ICON}<span>folder</span></button>
-        <button type="button" class="add" id="addFile">${FILES_ICON}<span>tracks</span></button>
+        <button type="button" class="add" id="addFile" title="single tracks, or a rekordbox collection (.xml) for its cues and grids">${FILES_ICON}<span>tracks</span></button>
         <button type="button" class="add" id="addDropbox" hidden>${DROPBOX_ICON}<span>Dropbox</span></button>
         <button type="button" class="add" id="addDrive" hidden>${DRIVE_ICON}<span>Drive</span></button>
         <button type="button" class="add" id="accountBtn">${PERSON_ICON}<span>account</span></button>
@@ -397,7 +398,7 @@ function buildScreen(): void {
     <p class="muted small" id="browseNote"></p>
     <div class="cols mono tiny muted" role="group" aria-label="sort tracks"><span></span><button type="button" class="sorth" data-sort="title">TITLE</button><button type="button" class="sorth col" data-sort="artist">ARTIST</button><button type="button" class="sorth col" data-sort="album">ALBUM</button><button type="button" class="sorth num" data-sort="bpm">BPM</button><button type="button" class="sorth num" data-sort="key">KEY</button><button type="button" class="sorth num" data-sort="time">TIME</button><span></span></div>
     <div id="list" class="list"></div>
-    <input type="file" id="file" accept="audio/*" multiple hidden>
+    <input type="file" id="file" accept="audio/*,.xml" multiple hidden>
     <input type="file" id="folderInput" multiple webkitdirectory hidden>
   </section>
   <div class="sheet" id="sheet" hidden role="dialog" aria-label="room">
@@ -497,6 +498,8 @@ function buildScreen(): void {
   for (const id of ["#file", "#folderInput"]) {
     $<HTMLInputElement>(id).addEventListener("change", (e) => {
       const input = e.target as HTMLInputElement;
+      // A rekordbox collection (.xml) among them: its cues and grids, for the tracks it lists.
+      for (const f of Array.from(input.files ?? [])) if (/\.xml$/i.test(f.name)) void importRekordbox(f);
       if (input.files?.length) addFound(fromInput(input.files), id === "#file" ? "file" : "folder");
       input.value = "";
     });
@@ -943,6 +946,7 @@ async function fillTags(): Promise<void> {
         }
         t.tagsV = TAGS_VERSION;
         remember(t);
+        applyRekordbox(t);
       }));
       renderList();
     }
@@ -1171,6 +1175,57 @@ function applyGrid(ch: Ch, grid: FittedGrid & { original?: Grid }): void {
   refresh();
 }
 
+// ---------- rekordbox: cues and grids from its collection XML ----------
+let rekordbox: Map<string, RbTrack> = (() => {
+  try { return new Map(JSON.parse(localStorage.getItem("amp.rekordbox") ?? "[]") as [string, RbTrack][]); } catch { return new Map(); }
+})();
+async function importRekordbox(file: File): Promise<void> {
+  try {
+    const found = parseRekordbox(await file.text());
+    rekordbox = new Map([...rekordbox, ...found]);
+    try { localStorage.setItem("amp.rekordbox", JSON.stringify([...rekordbox])); } catch { /* too big to keep: this session only */ }
+    let matched = 0;
+    for (const t of library) if (applyRekordbox(t)) matched++;
+    const n = new Set(found.values()).size;
+    flashNote(`rekordbox: ${n} tracks with cues or grids. ${matched} of them are here now; the rest get theirs when you add them.`);
+    renderList();
+    refresh();
+  } catch (e) {
+    flashNote((e as Error).message);
+  }
+}
+/**
+ * Put rekordbox's cues and grid on a track: hot cues and CUE unless you've set
+ * your own here, and the grid unless you fixed it here by hand. True if it matched.
+ */
+function applyRekordbox(t: Track): boolean {
+  if (t.id.startsWith("c:") || !rekordbox.size) return false;
+  const r = rekordbox.get(rbKey(t.name, t.size)) ?? rekordbox.get(rbKey(t.name));
+  if (!r) return false;
+  let changed = false;
+  if (r.hot.some((h) => h !== null) && !(t.hot ?? []).some((h) => h !== null && h !== undefined)) { t.hot = [...r.hot]; changed = true; }
+  if (r.cue !== undefined && !t.cue) { t.cue = r.cue; changed = true; }
+  if (r.key && !t.tagKey) { t.tagKey = r.key; changed = true; }
+  const g = t.analysis?.grid;
+  if (r.bpm && r.first !== undefined && t.analysis && (!g?.edited || (g as FittedGrid & { from?: string }).from === "rekordbox") && !(g && g.bpm === r.bpm && Math.abs(g.first - r.first) < 1e-4)) {
+    const period = 60 / r.bpm;
+    const shift = Math.floor(r.first / period);
+    const first = r.first - shift * period; // the earliest beat
+    // The beat rekordbox named is now beat number `shift`; it sits at barBeat in its bar.
+    const downbeat = (((shift - (r.barBeat ?? 0)) % 4) + 4) % 4;
+    const grid = { ...(g ?? { fit: 1, confidence: 5 }), bpm: r.bpm, first, downbeat, unsure: false, edited: true, from: "rekordbox", original: g ? { bpm: g.bpm, first: g.first, downbeat: g.downbeat } : undefined } as unknown as FittedGrid;
+    t.analysis = { ...t.analysis, grid };
+    if (t.key) void putAnalysis(t.key, t.analysis);
+    for (const ch of ["a", "b"] as Ch[]) if (loaded[ch] === t || (t.twin && loaded[ch] === t.twin)) { decks[ch].grid = grid; overviews[ch] = null; }
+    changed = true;
+  }
+  if (changed) {
+    for (const ch of ["a", "b"] as Ch[]) if ((loaded[ch] === t || (t.twin && loaded[ch] === t.twin)) && !decks[ch].hotCues.some((h) => h !== null) && t.hot) decks[ch].hotCues = [...t.hot];
+    remember(t);
+  }
+  return true;
+}
+
 /** MASTER TEMPO for a deck; the choice is remembered for next time. */
 function toggleMasterTempo(ch: Ch): void {
   const on = !decks[ch].masterTempo;
@@ -1326,7 +1381,7 @@ async function fillAnalyses(): Promise<void> {
         const local = t.key ? await getAnalysis(t.key).catch(() => null) : null;
         const cached = current(local) ? local : t.key && account.signedIn ? await pullAnalysis(t.key).then((a) => (current(a) ? a : null)) : null;
         if (cached && t.key) void putAnalysis(t.key, cached).catch(() => {});
-        if (cached) { t.analysis = cached; gridChanged(t); renderList(); continue; }
+        if (cached) { t.analysis = cached; applyRekordbox(t); gridChanged(t); renderList(); continue; }
         let buf: AudioBuffer;
         try {
           buf = t.buffer ?? await decode(t);
@@ -1370,6 +1425,7 @@ async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
       if (stage === "grid" && t.status.startsWith("finding")) { t.status = "finding the key…"; renderList(); }
     });
     if (handMade) t.analysis.grid = handMade; // your own grid wins over a new analysis
+    else applyRekordbox(t); // or rekordbox's
     if (t.status.startsWith("finding")) t.status = "";
     if (t.key) void putAnalysis(t.key, t.analysis);
     if (t.key && account.signedIn && !t.id.startsWith("c:")) void pushAnalysis(t.key, t.analysis);
@@ -1772,6 +1828,7 @@ function renderList(): void {
   if (!yours.length && !room.length && !reopen.length) {
     html += q ? `<p class="muted small empty">nothing matches “${escapeHtml(q)}”.</p>`
       : `<div class="emptylib"><p>your tracks go here. amp reads them where they are and finds each one's BPM, key and beat grid before you load it.</p>
+        <p class="small">coming from rekordbox? in rekordbox, File → Export Collection in xml format, then add that file with <b>tracks</b>: your hot cues, memory cue and grids come along. Serato's hot cues come with the files by themselves.</p>
         <div class="emptyacts"><button type="button" class="btn fg" data-pick="${canPickFolders() ? "#addFolder" : "#addFile"}">${canPickFolders() ? "add a folder of tracks" : "add tracks"}</button>${account.signedIn ? "" : `<button type="button" class="btn ghost" data-pick="#accountChip">sign in to bring your library</button>`}</div></div>`;
   }
   if (html === lastList) return;
