@@ -23,7 +23,7 @@ a{color:#EDEDEA}
 <main>
 <a class="home" href="/"><svg viewBox="-55.5 -58 113 116" aria-hidden="true"><path d="M-4.5 -57 A50 50 0 0 0 -4.5 43 Z" fill="#FF7A3D"/><path d="M4.5 -43 A50 50 0 0 1 4.5 57 Z" fill="#4D7CFF"/></svg>amp</a>
 <h1>privacy</h1>
-<p class="muted">last updated 9 December 2026</p>
+<p class="muted">last updated 9 December 2026, 15:30</p>
 <p>amp is a free, open-source DJ app made by Brandon Diaz. It runs in your browser at amp.brndndiaz.dev. This page says what amp does with your data. Questions: <a href="mailto:info@brndndiaz.dev">info@brndndiaz.dev</a>.</p>
 
 <h2>the short version</h2>
@@ -35,7 +35,7 @@ a{color:#EDEDEA}
 </ul>
 
 <h2>playing alone</h2>
-<p>Tracks you add from your device, Google Drive or Dropbox are read and analysed (BPM, beat grid, key) in your browser. They aren't uploaded anywhere and are gone when you close the page.</p>
+<p>Tracks you add from your device, Google Drive or Dropbox are read and analysed (BPM, beat grid, key) in your browser, and their tags (title, artist, album, BPM, key, cover art) are read from the files. So your library is still there after a refresh or on your next visit, amp keeps a copy of each track, its details and its cue points in this browser's own storage on your device, along with what was on the decks. None of it is uploaded. Removing a track (✕) deletes amp's copy; clearing this site's data in your browser deletes all of it.</p>
 
 <h2>rooms</h2>
 <p>When you open or join a room, the state of the decks and the mixer (positions, tempo, EQ, which track is on which deck) is passed live between the people in the room through amp's server. It's held in memory while the room is open and never written to a database. Nothing is recorded.</p>
@@ -50,7 +50,7 @@ a{color:#EDEDEA}
 <p>If you choose "Dropbox", Dropbox's own chooser opens and gives amp a temporary link to the files you pick. Your browser downloads them from Dropbox. amp gets no access to the rest of your Dropbox.</p>
 
 <h2>on your device</h2>
-<p>amp keeps two small things in your browser: which deck you play in a room (for that tab only, so a reload keeps your deck), and any controls you teach a DJ controller with LEARN (so they work next time). A DJ controller talks to amp through your browser and nothing about it is sent to a server.</p>
+<p>Besides your library (above), amp keeps in your browser which deck you play in a room (for that tab only, so a reload keeps your deck) and any controls you teach a DJ controller with LEARN. A DJ controller talks to amp through your browser and nothing about it is sent to a server.</p>
 
 <h2>hosting</h2>
 <p>amp runs on Cloudflare, which handles the network traffic (including IP addresses) to deliver the site, under <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>. amp itself keeps no request logs.</p>

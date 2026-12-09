@@ -12,20 +12,23 @@
  */
 import { analyse, toAnalysisPcm } from "./analysis/client";
 import type { AnalysisResult } from "./analysis/types";
-import { Deck } from "./deck/engine";
+import { Deck, type Loop } from "./deck/engine";
 import { Jog } from "./deck/jog";
 import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
 import type { Bind, Target } from "./midi/controllers";
 import { Mixer, type Ch, type ChannelState } from "./mix/mixer";
-import { downloadAnalysis, downloadAudio, listCrate, newTrackId, removeTrack, uploadAnalysis, uploadAudio, TRACK_MAX, type CrateTrack } from "./room/crate";
+import { downloadAnalysis, listCrate, newTrackId, removeTrack, streamAudio, uploadAnalysis, uploadAudio, PART, TRACK_MAX, type CrateTrack } from "./room/crate";
 import { canPickFolders, canRememberFolders, folderAllowed, fromInput, naturally, pickFolder, scanFolder, type FoundFile } from "./library/folders";
-import { fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder, savedFolders } from "./library/store";
+import { dropTrack, fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder, savedFolders, saveSession, savedSession, savedTracks, saveTrack, type SavedTrack } from "./library/store";
+import { forget as forgetKept, keep, kept } from "./library/keep";
+import { readTags, thumbnail, TAG_BYTES } from "./library/tags";
+import type { PickedFile } from "./sources/dropbox";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
 import { LISTEN_DELAY, RoomSession, type TrackRef } from "./room/session";
 import { serverNow } from "./sync/clock";
 import { lampSvg, setLamp } from "./ui/lamp";
 import { chooseFromDropbox, dropboxAvailable, preloadDropbox } from "./sources/dropbox";
-import { chooseFromDrive, driveAvailable, preloadDrive } from "./sources/gdrive";
+import { chooseFromDrive, driveAvailable, preloadDrive, driveFetch } from "./sources/gdrive";
 import { PALETTES, clock, drawJog, drawKnob, drawMeter, drawOverview, drawZoom, overviewImage } from "./ui/draw";
 
 interface Track {
@@ -52,6 +55,27 @@ interface Track {
   twin?: Track;
   /** A crate track that is the room copy of one of this phone's own tracks. */
   mine?: boolean;
+  /** From the file's own tags. */
+  title?: string;
+  artist?: string;
+  album?: string;
+  cover?: string;
+  tagBpm?: number;
+  tagKey?: string;
+  /** Length from the file's header, before it's decoded. */
+  tagDur?: number;
+  tagged?: boolean;
+  /** Where it came from: "file", "folder", "drive:<id>", "dropbox:<link>". */
+  ref?: string;
+  /** Its audio is kept on this device (app/library/keep.ts). */
+  kept?: boolean;
+  /** Dropbox / Google Drive: fetch the file or a byte range of it. */
+  fetch?: (range?: [number, number]) => Promise<ArrayBuffer>;
+  /** Cue and hot cues it had last time, as a CDJ remembers them. */
+  cue?: number;
+  hot?: (number | null)[];
+  added?: number;
+  keepFailed?: boolean;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -142,7 +166,12 @@ async function start(deferRoom = false): Promise<void> {
   jogs = { a: new Jog(() => decks.a), b: new Jog(() => decks.b) };
   buildScreen();
   if (Midi.supported()) { midi = new Midi(midiHost); midiChrome(); void midi.autoConnect(); }
-  if (!roomKeys || roomKeys.secret) void restoreFolders(); // listeners have no library
+  if (!roomKeys || roomKeys.secret) {
+    // Your library as you left it; alone, the decks and mixer too (listeners have no library).
+    void restoreLibrary().then(() => (roomKeys ? undefined : restoreSolo())).then(() => restoreFolders());
+    window.addEventListener("pagehide", () => saveSolo());
+    document.addEventListener("visibilitychange", () => { if (document.hidden) saveSolo(); });
+  }
   (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, loaded, serverNow, get cur() { return cur; }, get session() { return session; }, get midi() { return midi; }, jogs, send: async (name: string) => {
     // Tests: send one of your tracks to the room and wait until it's in the crate.
     const t = library.find((x) => x.read && x.name === name);
@@ -228,6 +257,8 @@ function pickLayout(): Layout {
 const DROPBOX_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M6 1.807L0 5.629l6 3.822 6.001-3.822L6 1.807zM18 1.807l-6 3.822 6 3.822 6-3.822-6-3.822zM0 13.274l6 3.822 6.001-3.822L6 9.452l-6 3.822zM18 9.452l-6 3.822 6 3.822 6-3.822-6-3.822zM6 18.371l6.001 3.822 6-3.822-6-3.822L6 18.371z"/></svg>`;
 const DRIVE_ICON = `<svg width="22" height="20" viewBox="0 0 87.3 78" aria-hidden="true"><path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/><path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/><path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/><path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/><path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/><path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/></svg>`;
 const CONTROLLER_ICON = `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true"><rect x="1" y="1" width="18" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="6" cy="7" r="2.6" fill="currentColor"/><circle cx="14" cy="7" r="2.6" fill="currentColor"/></svg>`;
+const SEARCH_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+const NOTE_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3" fill="currentColor"/><circle cx="18" cy="16" r="3" fill="currentColor"/></svg>`;
 const FOLDER_ICON = `<svg width="22" height="20" viewBox="0 0 24 22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M2 4.5A1.5 1.5 0 0 1 3.5 3H9l2.2 2.6H20.5A1.5 1.5 0 0 1 22 7.1V18.5A1.5 1.5 0 0 1 20.5 20h-17A1.5 1.5 0 0 1 2 18.5Z"/></svg>`;
 const FILES_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3" fill="currentColor"/><circle cx="18" cy="16" r="3" fill="currentColor"/></svg>`;
 const PHONES_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="2.5" y="14" width="5" height="8" rx="1.5" fill="currentColor"/><rect x="16.5" y="14" width="5" height="8" rx="1.5" fill="currentColor"/></svg>`;
@@ -319,16 +350,18 @@ function buildScreen(): void {
       <div class="xfader" id="xfader" aria-label="crossfader"><span class="track"></span><span class="zero"></span><span class="knob3"></span></div></div>
   </section>
   <section id="browseView" class="browseview">
-    <input type="search" id="search" class="search" placeholder="search your tracks" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="search tracks">
-    <p class="muted small" id="browseNote"></p>
-    <div id="list" class="list"></div>
-    <div class="grow"></div>
-    <div class="adds">
-      <button type="button" class="add" id="addFolder">${FOLDER_ICON}<span>folder</span></button>
-      <button type="button" class="add" id="addFile">${FILES_ICON}<span>tracks</span></button>
-      <button type="button" class="add" id="addDropbox" hidden>${DROPBOX_ICON}<span>Dropbox</span></button>
-      <button type="button" class="add" id="addDrive" hidden>${DRIVE_ICON}<span>Drive</span></button>
+    <div class="browsebar">
+      <label class="searchbox">${SEARCH_ICON}<input type="search" id="search" placeholder="search title, artist, album, folder" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="search tracks"></label>
+      <div class="adds">
+        <button type="button" class="add" id="addFolder">${FOLDER_ICON}<span>folder</span></button>
+        <button type="button" class="add" id="addFile">${FILES_ICON}<span>tracks</span></button>
+        <button type="button" class="add" id="addDropbox" hidden>${DROPBOX_ICON}<span>Dropbox</span></button>
+        <button type="button" class="add" id="addDrive" hidden>${DRIVE_ICON}<span>Drive</span></button>
+      </div>
     </div>
+    <p class="muted small" id="browseNote"></p>
+    <div class="cols mono tiny muted" aria-hidden="true"><span></span><span>TRACK</span><span class="num">BPM</span><span class="num">KEY</span><span class="num">TIME</span><span></span></div>
+    <div id="list" class="list"></div>
     <input type="file" id="file" accept="audio/*" multiple hidden>
     <input type="file" id="folderInput" multiple webkitdirectory hidden>
   </section>
@@ -400,12 +433,12 @@ function buildScreen(): void {
   if (dropboxAvailable()) {
     const btn = $<HTMLButtonElement>("#addDropbox");
     btn.hidden = false;
-    btn.addEventListener("click", () => chooseFromDropbox((name, data) => addDownload(name, "Dropbox", data)));
+    btn.addEventListener("click", () => chooseFromDropbox((f) => addPicked(f, "Dropbox")));
   }
   if (driveAvailable()) {
     const btn = $<HTMLButtonElement>("#addDrive");
     btn.hidden = false;
-    btn.addEventListener("click", () => chooseFromDrive((name, data) => addDownload(name, "Google Drive", data)));
+    btn.addEventListener("click", () => chooseFromDrive((f) => addPicked(f, "Google Drive")));
   }
   $<HTMLInputElement>("#search").addEventListener("input", () => renderList());
   // The list: one handler for every row (a folder can list hundreds).
@@ -680,31 +713,139 @@ function addFound(found: FoundFile[], source: string): void {
     const key = fileKey(f.name, f.size, f.modified);
     if (have.has(key)) continue;
     have.add(key);
-    library.push({ id: crypto.randomUUID(), name: fileName(f.name), source, path: f.path, size: f.size, key, read: () => f.read(), buffer: null, analysis: null, status: "" });
+    const t: Track = { id: crypto.randomUUID(), name: fileName(f.name), source, path: f.path, size: f.size, key, read: () => f.read(), buffer: null, analysis: null, status: "", ref: source, added: Date.now() };
+    library.push(t);
+    remember(t);
+  }
+  renderList();
+  void fillTags();
+  void fillAnalyses();
+  void fillKeeping();
+}
+
+/** Dropbox and Google Drive: listed at once, tags read from the first bytes, the files downloaded two at a time. */
+function addPicked(f: PickedFile, source: string): void {
+  const key = fileKey(f.name, f.size, 0);
+  if (library.some((x) => x.key === key)) return;
+  const t: Track = { id: crypto.randomUUID(), name: fileName(f.name), source, size: f.size, key, buffer: null, analysis: null, status: "", ref: f.ref, fetch: f.fetch, added: Date.now() };
+  let bytes: Promise<Blob> | null = null;
+  t.read = () => (bytes ??= downloads.run(() => f.fetch()).then((b) => new Blob([b])).catch((e) => { bytes = null; throw e; }));
+  library.push(t);
+  remember(t);
+  renderList();
+  void fillTags();
+  void fillAnalyses();
+  void fillKeeping();
+}
+
+/** At most `n` at a time. */
+function limiter(n: number) {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return {
+    async run<T>(job: () => Promise<T>): Promise<T> {
+      if (active >= n) await new Promise<void>((r) => waiting.push(r));
+      active++;
+      try { return await job(); } finally { active--; waiting.shift()?.(); }
+    },
+  };
+}
+const downloads = limiter(2);
+
+// ---------- what a file says about itself ----------
+let tagging = false;
+/** Cover, artist, title, BPM and key from each new track's own tags, a few at a time. */
+async function fillTags(): Promise<void> {
+  if (tagging) return;
+  tagging = true;
+  try {
+    for (;;) {
+      const batch = library.filter((t) => !t.tagged && (t.read || t.fetch)).slice(0, 4);
+      if (!batch.length) break;
+      await Promise.all(batch.map(async (t) => {
+        t.tagged = true;
+        const tags = await readTags((n) => t.fetch && !t.kept ? t.fetch([0, Math.min(n, t.size || n)]) : t.read!().then((b) => b.slice(0, n).arrayBuffer()), t.size ?? 0);
+        if (tags.title) t.title = tags.title;
+        if (tags.artist) t.artist = tags.artist;
+        if (tags.album) t.album = tags.album;
+        if (tags.bpm) t.tagBpm = tags.bpm;
+        if (tags.key) t.tagKey = tags.key;
+        if (tags.duration) t.tagDur = tags.duration;
+        if (tags.cover) t.cover = await thumbnail(tags.cover);
+        remember(t);
+      }));
+      renderList();
+    }
+  } finally {
+    tagging = false;
+  }
+}
+
+// ---------- kept on this device ----------
+/** The library entry for a track of yours, kept between visits (app/library/store.ts). */
+function remember(t: Track): void {
+  if (!t.key || t.id.startsWith("c:")) return;
+  const rec: SavedTrack = {
+    id: t.id, key: t.key, name: t.name, source: t.source, path: t.path, size: t.size, title: t.title, artist: t.artist, album: t.album,
+    cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, added: t.added ?? Date.now(),
+  };
+  void saveTrack(rec);
+}
+
+let keeping = false;
+/** Copy each new track's audio into this browser's storage, one at a time, so a refresh finds it again. */
+async function fillKeeping(): Promise<void> {
+  if (keeping) return;
+  keeping = true;
+  try {
+    for (;;) {
+      const t = library.find((x) => x.read && !x.kept && !x.id.startsWith("c:") && !x.keepFailed);
+      if (!t) break;
+      try {
+        const blob = await t.read!();
+        if (await keep(t.id, blob)) {
+          t.kept = true;
+          t.read = async () => (await kept(t.id)) ?? blob;
+          remember(t);
+        } else t.keepFailed = true;
+      } catch {
+        t.keepFailed = true;
+      }
+    }
+  } finally {
+    keeping = false;
+  }
+}
+
+/** Remove one of your tracks from amp (not from where it came from). */
+function removeYours(t: Track): void {
+  if (onDeck(t)) return;
+  library.splice(library.indexOf(t), 1);
+  void dropTrack(t.id);
+  void forgetKept(t.id);
+  renderList();
+}
+
+/** At start: your library as you left it, with the audio kept on this device. */
+async function restoreLibrary(): Promise<void> {
+  const saved = await savedTracks();
+  for (const r of saved.sort((a, b) => a.added - b.added)) {
+    if (library.some((t) => t.key === r.key)) continue;
+    const t: Track = { ...r, buffer: null, analysis: null, status: "", tagged: true };
+    if (r.kept) t.read = async () => { const f = await kept(r.id); if (!f) throw new Error("not on this device any more"); return f; };
+    else if (r.ref?.startsWith("drive:")) {
+      const id = r.ref.slice(6);
+      t.fetch = (range) => driveFetch(id, range);
+      let bytes: Promise<Blob> | null = null;
+      t.read = () => (bytes ??= downloads.run(() => driveFetch(id)).then((b: ArrayBuffer) => new Blob([b])).catch((e) => { bytes = null; throw e; }));
+    } else t.status = "not kept on this device: add it again";
+    library.push(t);
+    const a = await getAnalysis(r.key);
+    if (a) t.analysis = a;
   }
   renderList();
   void fillAnalyses();
-}
-
-/** Dropbox and Google Drive: the download starts now; the bytes are kept compressed until the track is used. */
-function addDownload(name: string, source: string, data: Promise<ArrayBuffer>): void {
-  const t: Track = { id: crypto.randomUUID(), name: fileName(name), source, buffer: null, analysis: null, status: "downloading…" };
-  library.push(t);
-  renderList();
-  data.then((bytes) => {
-    const blob = new Blob([bytes]);
-    t.size = blob.size;
-    t.key = fileKey(name, blob.size, 0);
-    if (library.some((x) => x !== t && x.key === t.key)) { library.splice(library.indexOf(t), 1); renderList(); return; }
-    t.read = () => Promise.resolve(blob);
-    t.status = "";
-    renderList();
-    void fillAnalyses();
-  }).catch((e) => {
-    const m = (e as Error).message;
-    t.status = m.startsWith("Dropbox") || m.startsWith("Google Drive") ? m : "couldn't download this track";
-    renderList();
-  });
+  void fillKeeping();
 }
 
 // ---------- folders ----------
@@ -733,7 +874,7 @@ async function restoreFolders(): Promise<void> {
 
 // ---------- analysis and audio ----------
 const onDeck = (t: Track) => (["a", "b"] as Ch[]).some((ch) => loaded[ch] === t || (t.twin && loaded[ch] === t.twin));
-const durationOf = (t: Track) => t.buffer?.duration ?? t.crate?.dur ?? (t.analysis ? (t.analysis.bands.low.length * t.analysis.block) / t.analysis.sampleRate : 0);
+const durationOf = (t: Track) => t.buffer?.duration ?? t.crate?.dur ?? (t.analysis ? (t.analysis.bands.low.length * t.analysis.block) / t.analysis.sampleRate : t.tagDur ?? 0);
 
 async function decode(t: Track): Promise<AudioBuffer> {
   const blob = await t.read!();
@@ -798,25 +939,90 @@ async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
 
 // ---------- audio for a deck ----------
 /**
- * A deck starts on the first 45 s of a track, which decode in a fraction of a
- * second; the whole track decodes behind it and is swapped in where the deck is
- * (Deck.complete). Decoding a whole 7-minute MP3 takes seconds, more on a phone.
- * Formats that can't start from their first bytes (WAV, most M4A) decode whole.
+ * A deck starts on the first 12 s of a track, which decode in a few tens of
+ * milliseconds; 90 s follow, then the whole track, each swapped in where the deck
+ * is (Deck.complete). Decoding a whole 7-minute MP3 takes seconds, more on a phone.
+ * Formats that can't start from their first bytes (most M4A) decode whole.
  */
-interface DeckAudio { first: AudioBuffer; full: Promise<AudioBuffer> }
-const HEAD_SECONDS = 45;
+interface DeckAudio {
+  first: AudioBuffer;
+  full: Promise<AudioBuffer>;
+  /** More of the track before all of it. */
+  grow?: (f: (more: AudioBuffer) => void) => void;
+  /** The track's real length, when only part of it is in. */
+  duration?: number;
+}
 
 async function decodeFast(blob: Blob, duration: number): Promise<DeckAudio> {
   const whole = () => blob.arrayBuffer().then((b) => ctx.decodeAudioData(b));
-  const headBytes = duration > HEAD_SECONDS * 1.5 ? Math.ceil((blob.size * HEAD_SECONDS) / duration) : 0;
-  if (headBytes >= 256 * 1024 && headBytes < blob.size * 0.8) {
+  const upTo = async (seconds: number) => ctx.decodeAudioData(await blob.slice(0, Math.ceil((blob.size * seconds) / duration)).arrayBuffer());
+  if (duration > 40 && blob.size > 256 * 1024) {
     try {
-      const first = await ctx.decodeAudioData(await blob.slice(0, headBytes).arrayBuffer());
-      if (first.duration > 8) return { first, full: whole() };
+      const first = await upTo(12);
+      if (first.duration > 5) {
+        const growers: ((b: AudioBuffer) => void)[] = [];
+        const full = (async () => {
+          if (duration > 150) {
+            try { const mid = await upTo(90); for (const g of growers) g(mid); } catch { /* straight to the whole track */ }
+          }
+          return whole();
+        })();
+        return { first, full, grow: (f) => growers.push(f), duration };
+      }
     } catch { /* can't start from its first part: decode it whole */ }
   }
   const all = await whole();
   return { first: all, full: Promise.resolve(all) };
+}
+
+/**
+ * A room track as the DJ sends it, part by part (app/room/crate.ts): the deck
+ * starts as soon as the first part decodes, grows as more arrives (decoding again
+ * at 4, 8, 16… parts), and gets the whole track at the end.
+ */
+async function streamDecode(t: Track, room: string, id: string): Promise<DeckAudio> {
+  t.status = "downloading…";
+  renderList();
+  const it = streamAudio(room, id, () => { if (t.status !== "waiting for the DJ to send it…") { t.status = "waiting for the DJ to send it…"; renderList(); } });
+  if (!t.analysis) void downloadAnalysis(room, id).then((a) => { if (a && !t.analysis) { t.analysis = a; gridChanged(t); renderList(); } });
+  const chunks: Uint8Array[] = [];
+  let have = 0, size = 0, parts = 1, part = -1;
+  const decodeSoFar = async () => ctx.decodeAudioData(await new Blob(chunks as BlobPart[]).arrayBuffer());
+  const next = async () => {
+    const r = await it.next();
+    if (r.done) return false;
+    chunks.push(r.value.bytes);
+    have += r.value.bytes.length;
+    part = r.value.part;
+    parts = r.value.parts;
+    size = r.value.size || size;
+    return true;
+  };
+  const allIn = () => part >= parts - 1;
+  // The first part that decodes to a few seconds starts the deck.
+  let first: AudioBuffer | null = null;
+  while (!first) {
+    if (!(await next())) throw new Error("track ended early");
+    if (allIn()) break;
+    try { const b = await decodeSoFar(); if (b.duration > 4) first = b; } catch { /* not enough yet */ }
+  }
+  t.status = "";
+  renderList();
+  if (!first) { const all = await decodeSoFar(); return { first: all, full: Promise.resolve(all) }; }
+  const estimate = size && have ? (first.duration * size) / have : 0;
+  const growers: ((b: AudioBuffer) => void)[] = [];
+  const full = (async () => {
+    let target = have + 4 * PART;
+    while (!allIn()) {
+      if (!(await next())) break;
+      if (!allIn() && have >= target) {
+        target = have * 2;
+        try { const b = await decodeSoFar(); for (const g of growers) g(b); } catch { /* wait for more */ }
+      }
+    }
+    return decodeSoFar();
+  })();
+  return { first, full, grow: (f) => growers.push(f), duration: Math.max(estimate, durationOf(t)) };
 }
 
 const decoding = new Map<Track, Promise<DeckAudio>>();
@@ -830,22 +1036,20 @@ function audioFor(t: Track): Promise<DeckAudio> {
     let blob: Blob;
     if (t.read) blob = await t.read();
     else if (t.id.startsWith("c:") && roomKeys) {
-      const id = t.id.slice(2), room = roomKeys.id;
-      t.status = "downloading…";
-      renderList();
-      const [bytes, analysis] = await Promise.all([
-        downloadAudio(room, id, () => { t.status = "waiting for the DJ to send it…"; renderList(); }),
-        t.analysis ? Promise.resolve(null) : downloadAnalysis(room, id),
-      ]);
-      if (analysis) t.analysis = analysis;
-      t.status = "";
-      renderList();
-      blob = new Blob([bytes]);
-    } else throw new Error("this track isn't on this phone");
+      const audio = await streamDecode(t, roomKeys.id, t.id.slice(2));
+      void audio.full.then(async (buf) => {
+        if (onDeck(t)) t.buffer = buf;
+        if (!t.analysis && roomKeys) t.analysis = await downloadAnalysis(roomKeys.id, t.id.slice(2)); // sent after the first part
+        if (t.analysis) gridChanged(t);
+        else if (!t.status) void analyseTrack(t, buf);
+      }).catch(() => {});
+      return audio;
+    } else {
+      throw new Error("this track isn't on this phone");
+    }
     const audio = await decodeFast(blob, durationOf(t));
     void audio.full.then(async (buf) => {
       if (onDeck(t)) t.buffer = buf;
-      if (!t.analysis && t.id.startsWith("c:") && roomKeys) t.analysis = await downloadAnalysis(roomKeys.id, t.id.slice(2)); // sent after the audio
       if (t.analysis) gridChanged(t);
       else if (!t.status) void analyseTrack(t, buf);
     }).catch(() => {});
@@ -884,15 +1088,18 @@ function roomCopy(t: Track): Track | null {
 async function sendUp(t: Track, c: Track, id: string): Promise<void> {
   const keys = roomKeys!, s = session!;
   try {
-    // The analysis first when it's ready (small), so the other phones don't redo it.
-    if (t.analysis) await uploadAnalysis(keys, id, t.analysis);
     const blob = await t.read!();
     t.status = "sending to the room…";
     renderList();
+    // The first part goes first (the other phones start on it), then the analysis, then the rest.
     await uploadAudio(keys, id, blob, {
       name: t.name, by: s.home, dur: Math.round(durationOf(t)),
       bpm: t.analysis?.grid ? Math.round(t.analysis.grid.bpm * 100) / 100 : 0, key: t.analysis?.key.code ?? "",
-    }, (f) => { t.status = `sending to the room… ${Math.round(f * 100)}%`; renderList(); });
+    }, (sent, parts) => {
+      if (sent === 1 && t.analysis) void uploadAnalysis(keys, id, t.analysis).catch(() => {});
+      t.status = sent < parts ? `sending to the room… ${Math.round((sent / parts) * 100)}%` : "";
+      renderList();
+    });
     t.status = "";
     s.bumpCrate();
     void refreshCrate();
@@ -954,7 +1161,11 @@ function setDeckTrack(ch: Ch, t: Track, audio: DeckAudio): void {
   const old = loaded[ch];
   loaded[ch] = t;
   overviews[ch] = null;
-  decks[ch].load(audio.first, (t.analysis ?? src.analysis)?.grid ?? null, Math.max(audio.first.duration, durationOf(src)));
+  decks[ch].load(audio.first, (t.analysis ?? src.analysis)?.grid ?? null, Math.max(audio.first.duration, audio.duration ?? 0, durationOf(src)));
+  // The cue and hot cues it had last time, as a CDJ remembers them for a track.
+  if (src.cue !== undefined && !session) { decks[ch].cue = src.cue; decks[ch].seek(src.cue); }
+  if (src.hot && !session) decks[ch].hotCues = [...src.hot];
+  audio.grow?.((more) => { if (loaded[ch] === t) decks[ch].complete(more, false); });
   void audio.full.then((buf) => {
     if (loaded[ch] === t) decks[ch].complete(buf);
     if (onDeck(src)) src.buffer = buf;
@@ -1001,7 +1212,11 @@ async function deleteFromCrate(t: Track): Promise<void> {
 function listAction(b: HTMLElement): void {
   const d = b.dataset;
   if (d.load) { const t = library.find((x) => x.id === d.load); if (t) void loadTrack(t, d.to as Ch); }
-  else if (d.remove) { const t = library.find((x) => x.id === d.remove); if (t) void deleteFromCrate(t); }
+  else if (d.remove) {
+    const t = library.find((x) => x.id === d.remove);
+    if (t?.crate) void deleteFromCrate(t);
+    else if (t) removeYours(t);
+  }
   else if (d.reopen) {
     const f = reopen.find((x) => x.name === d.reopen);
     if (f) void folderAllowed(f.handle, true).then((ok) => { if (ok) void openFolder(f.handle); });
@@ -1019,26 +1234,35 @@ function renderList(): void {
   // In a room, only decks this phone plays.
   const targets = (layout === "phone" ? [cur] : (["a", "b"] as Ch[])).filter((ch) => mine(ch));
   const q = (document.querySelector<HTMLInputElement>("#search")?.value ?? "").trim().toLowerCase();
-  const match = (t: Track) => !q || `${t.name} ${t.path ?? ""}`.toLowerCase().includes(q);
+  const match = (t: Track) => !q || `${t.name} ${t.title ?? ""} ${t.artist ?? ""} ${t.album ?? ""} ${t.path ?? ""}`.toLowerCase().includes(q);
+  const label = (t: Track) => {
+    const dash = t.name.indexOf(" - ");
+    return { title: t.title || (dash > 0 ? t.name.slice(dash + 3) : t.name), artist: t.artist || (dash > 0 ? t.name.slice(0, dash) : "") };
+  };
   const yours = library.filter((t) => !t.id.startsWith("c:") && match(t))
-    .sort((a, b) => naturally.compare(a.path ?? "", b.path ?? "") || naturally.compare(a.name, b.name));
+    .sort((a, b) => naturally.compare(a.path ?? "", b.path ?? "") || naturally.compare(a.artist || a.name, b.artist || b.name) || naturally.compare(a.name, b.name));
   const room = session ? library.filter((t) => t.id.startsWith("c:") && !t.mine && match(t)) : [];
   const row = (t: Track) => {
     const a = t.analysis;
+    const { title, artist } = label(t);
+    const bpm = a?.grid ? a.grid.bpm : t.tagBpm ?? t.crate?.bpm ?? 0;
+    // BPM as the deck's beat grid has it; the key a DJ's own tools wrote in the file, else amp's.
+    const key = t.tagKey ?? a?.key.code ?? t.crate?.key ?? "";
     const dur = durationOf(t);
-    const where = t.crate ? `played by ${t.crate.by ? "DJ " + t.crate.by.toUpperCase() : "a DJ"}` : t.path || t.source;
-    const meta = t.status ? t.status
-      : a ? `${a.grid ? a.grid.bpm.toFixed(2) : "no beat"} · ${a.key.code} · ${clock(dur)}${a.grid?.unsure ? " · check grid" : ""} · ${where}`
-      : t.crate ? `${t.crate.bpm ? t.crate.bpm.toFixed(2) : "no beat"} · ${t.crate.key || "--"} · ${clock(t.crate.dur)} · ${where}`
-      : where;
+    const where = t.crate ? `played by ${t.crate.by ? "DJ " + t.crate.by.toUpperCase() : "a DJ"}` : artist || t.path || t.source;
+    const sub = t.status ? `<span class="status">${escapeHtml(t.status)}</span>` : escapeHtml(where) + (a?.grid?.unsure ? ' <span class="status">· check grid</span>' : "");
+    const nums = `${bpm ? bpm.toFixed(2) : "--"} · ${key || "--"} · ${dur ? clock(dur) : "--:--"}`;
     const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] === t || (t.twin && loaded[ch] === t.twin));
     const tag = on.map((ch) => `<span class="mono small ${ch}">ON ${ch.toUpperCase()}</span>`).join(" ");
-    const busy = t.status.startsWith("sending") || t.status.startsWith("reading") || t.status.startsWith("downloading") || t.status.startsWith("removing")
-      || t.status.startsWith("too big") || t.status.startsWith("couldn't") || t.status.startsWith("this file");
+    const busy = /^(sending|reading|downloading|waiting|removing|too big|couldn't|this file|not kept)/.test(t.status);
     const actions = busy ? "" : targets.filter((ch) => !on.includes(ch)).map((ch) =>
       `<button type="button" class="load ${ch}" data-load="${t.id}" data-to="${ch}" ${decks[ch].playing ? "disabled" : ""}>LOAD ${ch.toUpperCase()}</button>`).join("");
-    const remove = t.crate && !on.length && !busy ? `<button type="button" class="mini" data-remove="${t.id}" aria-label="remove from the room">✕</button>` : "";
-    return `<div class="item"><div class="meta"><div class="name">${escapeHtml(t.name)}</div><div class="mono small muted">${escapeHtml(meta)}</div></div>${tag}${actions}${remove}</div>`;
+    const remove = !on.length && !t.status.startsWith("sending") && (t.crate || !t.id.startsWith("c:"))
+      ? `<button type="button" class="mini" data-remove="${t.id}" aria-label="${t.crate ? "remove from the room" : "remove from amp"}">✕</button>` : "";
+    const cover = t.cover ? `<div class="cover" style="background-image:url('${t.cover}')"></div>` : `<div class="cover">${NOTE_ICON}</div>`;
+    return `<div class="item">${cover}<div class="meta"><div class="name">${escapeHtml(title)}</div><div class="sub small muted">${sub}<span class="inline mono"> · ${nums}</span></div></div>`
+      + `<span class="num mono">${bpm ? bpm.toFixed(2) : "--"}</span><span class="num mono key">${escapeHtml(key || "--")}</span><span class="num mono">${dur ? clock(dur) : "--:--"}</span>`
+      + `<div class="acts">${tag}${actions}${remove}</div></div>`;
   };
   const folders = reopen.map((f) => `<div class="item folder"><div class="meta"><div class="name">${FOLDER_ICON} ${escapeHtml(f.name)}</div><div class="mono small muted">your folder from last time</div></div><button type="button" class="load fg" data-reopen="${escapeHtml(f.name)}">OPEN</button><button type="button" class="mini" data-forget="${escapeHtml(f.name)}" aria-label="forget this folder">✕</button></div>`).join("");
   const head = (s: string) => `<div class="listhead mono tiny muted">${s}</div>`;
@@ -1277,7 +1501,64 @@ function shortName(d: { name: string; known: { name: string } | null }): string 
 }
 
 // ---------- text and states on change; canvases every frame ----------
+// ---------- where you left off (alone) ----------
+interface SoloState {
+  decks: Partial<Record<Ch, { id: string; pos: number; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null }>>;
+  mix: { a: ChannelState; b: ChannelState; x: number; phones: { mix: number; level: number } };
+  cur: Ch;
+}
+let restoring = false;
+let saveTimer = 0;
+
+/** Save the decks, the mixer and each loaded track's cues (debounced by refresh, at once when the page goes away). */
+function saveSolo(): void {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  if (session || restoring || !decks) return;
+  const state: SoloState = {
+    decks: {},
+    mix: { a: { ...mixer.state.a }, b: { ...mixer.state.b }, x: mixer.xfader, phones: { mix: mixer.phones.mix, level: mixer.phones.level } },
+    cur,
+  };
+  for (const ch of ["a", "b"] as Ch[]) {
+    const t = loaded[ch], d = decks[ch];
+    if (!t || !d.buf) continue;
+    const src = sourceOf(t);
+    state.decks[ch] = { id: src.id, pos: d.position(), pitch: d.pitch, cue: d.cue, hot: [...d.hotCues], loop: d.loop ? { ...d.loop } : null };
+    if (src.cue !== d.cue || JSON.stringify(src.hot) !== JSON.stringify(d.hotCues)) { src.cue = d.cue; src.hot = [...d.hotCues]; remember(src); }
+  }
+  void saveSession(state);
+}
+
+/** Alone: put back what was on the decks (paused, where they were) and the mixer as it was. */
+async function restoreSolo(): Promise<void> {
+  const s = await savedSession<SoloState>();
+  if (!s || session) return;
+  restoring = true;
+  try {
+    for (const ch of ["a", "b"] as Ch[]) for (const k of ["hi", "mid", "low", "filter", "fader"] as (keyof ChannelState)[]) mixer.set(ch, k, s.mix[ch][k]);
+    mixer.setX(s.mix.x);
+    mixer.setPhones("mix", s.mix.phones.mix);
+    mixer.setPhones("level", s.mix.phones.level);
+    if (s.cur === "a" || s.cur === "b") cur = s.cur;
+    await Promise.all((["a", "b"] as Ch[]).map(async (ch) => {
+      const d = s.decks[ch];
+      const t = d && library.find((x) => x.id === d.id);
+      if (!d || !t || !t.read || loaded[ch]) return;
+      try {
+        setDeckTrack(ch, t, await audioFor(t));
+        decks[ch].follow({ pos: d.pos, speed: 0, playing: false, pitch: d.pitch, cue: d.cue, hot: d.hot, loop: d.loop });
+      } catch { /* that track isn't here any more */ }
+    }));
+  } finally {
+    restoring = false;
+  }
+  applyLayout();
+  refresh();
+}
+
 function refresh(): void {
+  if (!session && !restoring && decks && !saveTimer) saveTimer = window.setTimeout(saveSolo, 1500);
   if (!decks || !document.querySelector("main.deck")) return;
   for (const ch of ["a", "b"] as Ch[]) {
     const d = decks[ch], t = loaded[ch], a = t?.analysis;

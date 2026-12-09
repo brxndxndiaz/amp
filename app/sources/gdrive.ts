@@ -1,3 +1,4 @@
+import type { PickedFile } from "./dropbox";
 /**
  * Pick tracks from Google Drive with the Google Picker. Sign-in asks only for
  * the drive.file scope: amp sees the files the DJ picks, nothing else in their
@@ -15,7 +16,7 @@ export const GOOGLE = {
 const ALLOWED_HOSTS = ["amp.brndndiaz.dev", "localhost"];
 const SCOPE = "https://www.googleapis.com/auth/drive.file";
 const AUDIO_TYPES = ["audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/wav", "audio/x-wav", "audio/aiff", "audio/x-aiff", "audio/flac", "audio/x-flac", "audio/ogg"];
-export const MAX_BYTES = 20 * 1024 * 1024;
+export const MAX_BYTES = 200 * 1024 * 1024;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type G = any;
@@ -68,32 +69,59 @@ export function preloadDrive(): Promise<void> {
  * Opens Google sign-in if needed, then the Picker. Each picked file is handed
  * to `onPicked` with its download already started.
  */
-export function chooseFromDrive(onPicked: (name: string, data: Promise<ArrayBuffer>) => void): void {
+/** A Drive file (or a byte range of it) with the current sign-in; asks Google again when the sign-in ran out. */
+export async function driveFetch(id: string, range?: [number, number]): Promise<ArrayBuffer> {
+  const value = token && token.expires > Date.now() ? token.value : null;
+  if (!value) throw new Error("Google Drive: sign in again");
+  const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media`, {
+    headers: { Authorization: `Bearer ${value}`, ...(range ? { Range: `bytes=${range[0]}-${range[1] - 1}` } : {}) },
+  });
+  if (!r.ok) throw new Error(`Google Drive answered ${r.status}`);
+  return r.arrayBuffer();
+}
+
+export function chooseFromDrive(onPicked: (f: PickedFile) => void): void {
   if (!tokenClient) return;
-  const open = (accessToken: string) => {
+  const FOLDER = "application/vnd.google-apps.folder";
+  /**
+   * Google only lets amp read the files a person picks (the drive.file permission;
+   * reading whole folders is a "restricted" permission that needs a paid security
+   * audit). So picking a folder opens the Picker inside it, where Cmd/Ctrl+A takes
+   * every track in one go.
+   */
+  const show = (accessToken: string, inside?: { id: string; name: string }) => {
     const g = w.google.picker;
-    const view = new g.DocsView(g.ViewId.DOCS).setMimeTypes(AUDIO_TYPES.join(",")).setIncludeFolders(true);
+    const view = new g.DocsView(g.ViewId.DOCS)
+      .setMimeTypes(AUDIO_TYPES.join(","))
+      .setIncludeFolders(true)
+      .setSelectFolderEnabled(!inside)
+      .setMode(g.DocsViewMode.LIST);
+    if (inside) view.setParent(inside.id);
     const picker = new g.PickerBuilder()
       .addView(view)
       .enableFeature(g.Feature.MULTISELECT_ENABLED)
       .setOAuthToken(accessToken)
       .setDeveloperKey(GOOGLE.apiKey)
       .setAppId(GOOGLE.appId)
-      .setTitle("pick tracks for amp")
+      .setTitle(inside ? `${inside.name}: ${mac ? "⌘A" : "Ctrl+A"} selects every track, then Select` : "pick tracks, or a folder of tracks")
       .setCallback((data: G) => {
         if (data[g.Response.ACTION] !== g.Action.PICKED) return;
-        for (const doc of data[g.Response.DOCUMENTS]) {
-          const id = doc[g.Document.ID], name = doc[g.Document.NAME] as string;
+        const docs = data[g.Response.DOCUMENTS] as G[];
+        const folder = docs.find((d) => d[g.Document.MIME_TYPE] === FOLDER || d.type === "folder");
+        for (const doc of docs) {
+          if (doc === folder || doc[g.Document.MIME_TYPE] === FOLDER || doc.type === "folder") continue;
+          const id = String(doc[g.Document.ID]), name = doc[g.Document.NAME] as string;
           const bytes = Number(doc[g.Document.SIZE_BYTES] ?? 0);
-          onPicked(name, bytes > MAX_BYTES
-            ? Promise.reject(new Error("Google Drive: file over 20 MB"))
-            : fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media`, { headers: { Authorization: `Bearer ${accessToken}` } })
-                .then((r) => { if (!r.ok) throw new Error(`Google Drive answered ${r.status}`); return r.arrayBuffer(); }));
+          if (bytes > MAX_BYTES) continue;
+          onPicked({ name, size: bytes, ref: `drive:${id}`, fetch: (range) => driveFetch(id, range) });
         }
+        if (folder) setTimeout(() => show(accessToken, { id: folder[g.Document.ID], name: String(folder[g.Document.NAME]) }), 0);
       })
       .build();
     picker.setVisible(true);
   };
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const open = (accessToken: string) => show(accessToken);
   if (token && token.expires > Date.now()) {
     open(token.value);
   } else {

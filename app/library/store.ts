@@ -11,15 +11,17 @@ import type { AnalysisResult } from "../analysis/types";
 const DB = "amp";
 const ANALYSES = "analyses";
 const FOLDERS = "folders";
+const LIBRARY = "library";
+const SESSION = "session";
 
 let opening: Promise<IDBDatabase | null> | null = null;
 function db(): Promise<IDBDatabase | null> {
   opening ??= new Promise((resolve) => {
     try {
-      const req = indexedDB.open(DB, 1);
+      const req = indexedDB.open(DB, 2);
       req.onupgradeneeded = () => {
-        req.result.createObjectStore(ANALYSES);
-        req.result.createObjectStore(FOLDERS);
+        const names = req.result.objectStoreNames;
+        for (const n of [ANALYSES, FOLDERS, LIBRARY, SESSION]) if (!names.contains(n)) req.result.createObjectStore(n);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
@@ -70,4 +72,50 @@ export function forgetFolder(name: string): Promise<unknown> {
 
 export function savedFolders(): Promise<SavedFolder[]> {
   return run<SavedFolder[]>(FOLDERS, "readonly", (s) => s.getAll() as IDBRequest<SavedFolder[]>).then((x) => x ?? []);
+}
+
+// ---------- your library and where you left off ----------
+/** One of your tracks as kept on this device (the audio itself is in app/library/keep.ts). */
+export interface SavedTrack {
+  id: string;
+  key: string;
+  name: string;
+  source: string;
+  path?: string;
+  size?: number;
+  title?: string;
+  artist?: string;
+  album?: string;
+  cover?: string;
+  tagBpm?: number;
+  tagKey?: string;
+  tagDur?: number;
+  /** Where it came from, to find it again: "file", "folder:<name>", "drive:<id>", "dropbox:<link>". */
+  ref?: string;
+  /** Its audio is kept on this device. */
+  kept?: boolean;
+  /** Cue and hot cues, as a CDJ keeps them for a track. */
+  cue?: number;
+  hot?: (number | null)[];
+  added: number;
+}
+
+export function saveTrack(t: SavedTrack): Promise<unknown> {
+  return run(LIBRARY, "readwrite", (s) => s.put(t, t.id));
+}
+
+export function dropTrack(id: string): Promise<unknown> {
+  return run(LIBRARY, "readwrite", (s) => s.delete(id));
+}
+
+export function savedTracks(): Promise<SavedTrack[]> {
+  return run<SavedTrack[]>(LIBRARY, "readonly", (s) => s.getAll() as IDBRequest<SavedTrack[]>).then((x) => x ?? []);
+}
+
+export function saveSession(state: unknown): Promise<unknown> {
+  return run(SESSION, "readwrite", (s) => s.put(state, "solo"));
+}
+
+export function savedSession<T>(): Promise<T | null> {
+  return run<T>(SESSION, "readonly", (s) => s.get("solo") as IDBRequest<T>);
 }

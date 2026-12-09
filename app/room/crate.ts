@@ -71,18 +71,66 @@ export async function uploadAnalysis(keys: RoomKeys, id: string, analysis: Analy
   await put(path, body, { ...(await signed(keys, "PUT", path, body.size, "")), "content-type": "application/json" });
 }
 
+/** Tracks go up in parts of this size: the other phones start on the first while the rest follows. */
+export const PART = 512 * 1024;
+
+/**
+ * Send a track's audio in parts, in order. The first part carries the track's
+ * details and size; `onPart` is told after each part.
+ */
 export async function uploadAudio(
   keys: RoomKeys,
   id: string,
   audio: Blob,
   meta: { name: string; by: string; dur: number; bpm: number; key: string },
-  onProgress: (f: number) => void
+  onPart: (sent: number, parts: number) => void
 ): Promise<void> {
   if (audio.size > TRACK_MAX) throw new Error("too big: 20 MB per track");
-  const path = `/crate/${keys.id}/${id}/audio`;
-  const m = encodeURIComponent(JSON.stringify(meta));
+  const parts = Math.max(1, Math.ceil(audio.size / PART));
   const type = /^audio\//.test(audio.type) ? audio.type : "application/octet-stream";
-  await put(path, audio, { ...(await signed(keys, "PUT", path, audio.size, m)), "content-type": type }, onProgress);
+  for (let n = 0; n < parts; n++) {
+    const path = `/crate/${keys.id}/${id}/p${n}`;
+    const body = audio.slice(n * PART, Math.min(audio.size, (n + 1) * PART), type);
+    const m = n === 0 ? encodeURIComponent(JSON.stringify({ ...meta, size: audio.size, parts })) : "";
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await put(path, body, { ...(await signed(keys, "PUT", path, body.size, m)), "content-type": type });
+        break;
+      } catch (e) {
+        if (attempt >= 3 || /too big|full|DJ/.test((e as Error).message)) throw e;
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+      }
+    }
+    onPart(n + 1, parts);
+  }
+}
+
+/**
+ * A crate track's audio, part by part as the DJ sends it. A part that isn't
+ * there yet is asked for again every 150 ms (the DJ is still sending), for up
+ * to two minutes for the first and a minute for each next one.
+ */
+export async function* streamAudio(room: string, id: string, waiting?: () => void): AsyncGenerator<{ bytes: Uint8Array; part: number; parts: number; size: number }> {
+  let parts = 1, size = 0;
+  for (let n = 0; n < parts; n++) {
+    const until = Date.now() + (n === 0 ? 120_000 : 60_000);
+    for (;;) {
+      const response = await fetch(`/crate/${room}/${id}/p${n}`);
+      if (response.ok) {
+        if (n === 0) { parts = Number(response.headers.get("x-amp-parts")) || 1; size = Number(response.headers.get("x-amp-size")) || 0; }
+        yield { bytes: new Uint8Array(await response.arrayBuffer()), part: n, parts, size };
+        break;
+      }
+      if (n === 0 && response.status === 404) {
+        // Sent whole by an older amp?
+        const whole = await fetch(`/crate/${room}/${id}/audio`);
+        if (whole.ok) { const b = new Uint8Array(await whole.arrayBuffer()); yield { bytes: b, part: 0, parts: 1, size: b.length }; return; }
+      }
+      if (response.status !== 404 || Date.now() > until) throw new Error(`track ${response.status}`);
+      waiting?.();
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
 }
 
 export async function removeTrack(keys: RoomKeys, id: string): Promise<void> {
@@ -91,21 +139,6 @@ export async function removeTrack(keys: RoomKeys, id: string): Promise<void> {
   if (!response.ok) throw new Error(`remove failed (${response.status})`);
 }
 
-/**
- * A crate track's audio. The DJ who loaded it may still be sending it (a deck
- * starts at once and the file goes up behind it), so a missing file is asked
- * for again each second, for up to two minutes.
- */
-export async function downloadAudio(room: string, id: string, waiting?: () => void): Promise<ArrayBuffer> {
-  const until = Date.now() + 120_000;
-  for (;;) {
-    const response = await fetch(`/crate/${room}/${id}/audio`);
-    if (response.ok) return response.arrayBuffer();
-    if (response.status !== 404 || Date.now() > until) throw new Error(`track ${response.status}`);
-    waiting?.();
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-}
 
 export async function downloadAnalysis(room: string, id: string): Promise<AnalysisResult | null> {
   const response = await fetch(`/crate/${room}/${id}/analysis`);

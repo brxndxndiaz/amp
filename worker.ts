@@ -57,7 +57,9 @@ interface AmpEnv {
 // Anyone with the room id (the listen link) may read; only a request signed
 // with the room's private key (the DJ link) may add or remove. Nothing about a
 // room is stored but its files.
-const CRATE_PATH = /^\/crate\/([A-Za-z0-9_-]{22})(?:\/([a-z0-9]{12,32})(?:\/(audio|analysis))?)?$/;
+const CRATE_PATH = /^\/crate\/([A-Za-z0-9_-]{22})(?:\/([a-z0-9]{12,32})(?:\/(audio|analysis|p[0-9]{1,3}))?)?$/;
+/** A track goes up in parts of at most this size, so the other phones can start on the first while the rest follows. */
+const PART_MAX = 1024 * 1024;
 const TRACK_MAX = 20 * 1024 * 1024;
 const ROOM_MAX = 100 * 1024 * 1024;
 const ANALYSIS_MAX = 2 * 1024 * 1024;
@@ -109,9 +111,11 @@ async function crate(request: Request, env: AmpEnv, url: URL): Promise<Response>
     do {
       const page = await env.CRATE.list({ prefix, cursor, include: ["customMetadata"] });
       for (const o of page.objects) {
-        if (!o.key.endsWith("/audio")) continue;
+        // A track is listed by its first part (or, sent whole by an older version, its audio).
+        const tail = o.key.endsWith("/p0") ? "/p0" : o.key.endsWith("/audio") ? "/audio" : "";
+        if (!tail) continue;
         const meta = o.customMetadata ?? {};
-        tracks.push({ id: o.key.slice(prefix.length, -"/audio".length), size: o.size, at: o.uploaded.getTime(), name: meta.name ?? "track", by: meta.by ?? "", dur: Number(meta.dur) || 0, bpm: Number(meta.bpm) || 0, key: meta.key ?? "" });
+        tracks.push({ id: o.key.slice(prefix.length, -tail.length), size: Number(meta.size) || o.size, parts: Number(meta.parts) || 0, at: o.uploaded.getTime(), name: meta.name ?? "track", by: meta.by ?? "", dur: Number(meta.dur) || 0, bpm: Number(meta.bpm) || 0, key: meta.key ?? "" });
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
@@ -125,6 +129,7 @@ async function crate(request: Request, env: AmpEnv, url: URL): Promise<Response>
       headers: {
         "content-type": object.httpMetadata?.contentType ?? (part === "analysis" ? "application/json" : "application/octet-stream"),
         "content-length": String(object.size),
+        ...(part === "p0" ? { "x-amp-parts": object.customMetadata?.parts ?? "1", "x-amp-size": object.customMetadata?.size ?? String(object.size) } : {}),
         // A track id is never reused, so its bytes never change.
         "cache-control": "private, max-age=86400, immutable",
       },
@@ -140,6 +145,45 @@ async function crate(request: Request, env: AmpEnv, url: URL): Promise<Response>
       await env.CRATE.put(`${prefix}${id}/analysis`, request.body, { httpMetadata: { contentType: "application/json" } });
       return json({ ok: true }, 201);
     }
+    const text = (v: unknown, n: number) => String(v ?? "").slice(0, n);
+    if (/^p[0-9]+$/.test(part)) {
+      const n = Number(part.slice(1));
+      if (size > PART_MAX) return json({ error: "part_too_large", max: PART_MAX }, 413);
+      if (n > 0) {
+        // Later parts: only within what the first part declared.
+        const first = await env.CRATE.head(`${prefix}${id}/p0`);
+        const parts = Number(first?.customMetadata?.parts);
+        if (!first || !(n < parts)) return json({ error: "unknown_part" }, 409);
+        await env.CRATE.put(`${prefix}${id}/${part}`, request.body);
+        return json({ ok: true }, 201);
+      }
+      let meta: Record<string, unknown> = {};
+      try { meta = JSON.parse(decodeURIComponent(request.headers.get("x-amp-meta") ?? "{}")); } catch { meta = {}; }
+      const total = Number(meta.size);
+      if (!Number.isFinite(total) || total < size || total > TRACK_MAX) return json({ error: "track_too_large", max: TRACK_MAX }, 413);
+      // The sender says how many parts; each is at most PART_MAX.
+      const parts = Math.floor(Number(meta.parts));
+      if (!(parts >= Math.ceil(total / PART_MAX) && parts <= 1024)) return json({ error: "bad_parts" }, 400);
+      let used = 0;
+      let cursor: string | undefined;
+      do {
+        const page = await env.CRATE.list({ prefix, cursor, include: ["customMetadata"] });
+        for (const o of page.objects) {
+          if (o.key.startsWith(`${prefix}${id}/`)) continue;
+          if (o.key.endsWith("/p0")) used += Number(o.customMetadata?.size) || o.size;
+          else if (o.key.endsWith("/audio")) used += o.size;
+        }
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
+      if (used + total > ROOM_MAX) return json({ error: "crate_full", max: ROOM_MAX, used }, 413);
+      const type = request.headers.get("content-type") ?? "";
+      await env.CRATE.put(`${prefix}${id}/p0`, request.body, {
+        httpMetadata: { contentType: /^audio\/[a-z0-9.+-]+$/i.test(type) ? type : "application/octet-stream" },
+        customMetadata: { name: text(meta.name, 120) || "track", by: text(meta.by, 1), dur: text(meta.dur, 12), bpm: text(meta.bpm, 12), key: text(meta.key, 4), size: String(total), parts: String(parts) },
+      });
+      return json({ ok: true }, 201);
+    }
+    if (part !== "audio") return json({ error: "not_found" }, 404);
     if (size > TRACK_MAX) return json({ error: "track_too_large", max: TRACK_MAX }, 413);
     let used = 0;
     let cursor: string | undefined;
@@ -151,7 +195,6 @@ async function crate(request: Request, env: AmpEnv, url: URL): Promise<Response>
     if (used + size > ROOM_MAX) return json({ error: "crate_full", max: ROOM_MAX, used }, 413);
     let meta: Record<string, unknown> = {};
     try { meta = JSON.parse(decodeURIComponent(request.headers.get("x-amp-meta") ?? "{}")); } catch { meta = {}; }
-    const text = (v: unknown, n: number) => String(v ?? "").slice(0, n);
     const type = request.headers.get("content-type") ?? "";
     await env.CRATE.put(`${prefix}${id}/audio`, request.body, {
       httpMetadata: { contentType: /^audio\/[a-z0-9.+-]+$/i.test(type) ? type : "application/octet-stream" },
@@ -162,7 +205,14 @@ async function crate(request: Request, env: AmpEnv, url: URL): Promise<Response>
 
   if (request.method === "DELETE" && id && !part) {
     if (!(await verifyCrate(request, room, url.pathname))) return json({ error: "not_a_dj" }, 403);
-    await env.CRATE.delete([`${prefix}${id}/audio`, `${prefix}${id}/analysis`]);
+    const keys: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await env.CRATE.list({ prefix: `${prefix}${id}/`, cursor });
+      for (const o of page.objects) keys.push(o.key);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    for (let i = 0; i < keys.length; i += 1000) await env.CRATE.delete(keys.slice(i, i + 1000));
     return json({ ok: true });
   }
 

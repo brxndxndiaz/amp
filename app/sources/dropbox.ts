@@ -9,7 +9,8 @@
 export const DROPBOX_APP_KEY = "bxlq54r2gksy0vh";
 const ALLOWED_HOSTS = ["amp.brndndiaz.dev", "localhost"];
 const AUDIO = [".mp3", ".m4a", ".aac", ".wav", ".aif", ".aiff", ".flac", ".ogg"];
-export const MAX_BYTES = 20 * 1024 * 1024;
+/** Picking is limited only so a phone doesn't try a whole album at once; a room allows 20 MB a track. */
+export const MAX_BYTES = 200 * 1024 * 1024;
 
 interface ChooserFile { name: string; link: string; bytes: number }
 interface DropboxGlobal {
@@ -52,7 +53,16 @@ export function preloadDropbox(): Promise<DropboxGlobal> {
  * Direct links are temporary, so each file is fetched right away; Dropbox
  * serves them with CORS, so the phone reads them without any server of ours.
  */
-export function chooseFromDropbox(onPicked: (name: string, data: Promise<ArrayBuffer>) => void): void {
+/** A picked file: its name and size, and a way to fetch all of it or a byte range (for its tags). */
+export interface PickedFile {
+  name: string;
+  size: number;
+  fetch: (range?: [number, number]) => Promise<ArrayBuffer>;
+  /** Where it lives, so it can be found again later. */
+  ref: string;
+}
+
+export function chooseFromDropbox(onPicked: (f: PickedFile) => void): void {
   const w = window as unknown as { Dropbox?: DropboxGlobal };
   if (!w.Dropbox) return;
   w.Dropbox.choose({
@@ -62,10 +72,15 @@ export function chooseFromDropbox(onPicked: (name: string, data: Promise<ArrayBu
     sizeLimit: MAX_BYTES,
     success: (files) => {
       for (const f of files) {
-        onPicked(f.name, fetch(f.link).then((r) => {
-          if (!r.ok) throw new Error(`Dropbox answered ${r.status}`);
-          return r.arrayBuffer();
-        }));
+        onPicked({
+          name: f.name,
+          size: Number(f.bytes) || 0,
+          ref: `dropbox:${f.link}`,
+          fetch: (range) => fetch(f.link, range ? { headers: { Range: `bytes=${range[0]}-${range[1] - 1}` } } : undefined).then((r) => {
+            if (!r.ok) throw new Error(`Dropbox answered ${r.status}`);
+            return r.arrayBuffer();
+          }),
+        });
       }
     },
   });

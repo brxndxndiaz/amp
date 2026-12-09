@@ -163,13 +163,16 @@ export class Deck {
     return !!this.buf && this.buf.duration < this.fullDuration - 0.05;
   }
 
-  /** The whole track has decoded: swap it in where the deck is, as it is. */
-  complete(buffer: AudioBuffer): void {
+  /**
+   * More of the track has decoded (`final`: all of it): swap it in where the deck
+   * is, as it is.
+   */
+  complete(buffer: AudioBuffer, final = true): void {
     if (!this.buf || buffer.duration + 0.05 < this.buf.duration) return;
     const pos = this.position();
     const wasStalled = this.stalled;
     this.buf = buffer;
-    this.fullDuration = buffer.duration;
+    this.fullDuration = final ? buffer.duration : Math.max(this.fullDuration, buffer.duration);
     this.stalled = false;
     this.buildReversed();
     if (wasStalled) this.run(pos, this.playing ? this.rate : 0);
