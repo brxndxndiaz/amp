@@ -46,6 +46,8 @@ export interface DeckSnap {
   speed: number;
   playing: boolean;
   pitch: number;
+  /** MASTER TEMPO (key lock): every phone plays the deck the same way. Absent from older phones. */
+  mt?: boolean;
   cue: number;
   hot: (number | null)[];
   loop: Loop | null;
@@ -261,6 +263,7 @@ export class RoomSession {
       speed: Math.round(d.motion * 100000) / 100000,
       playing: d.playing,
       pitch: d.pitch,
+      mt: d.masterTempo,
       cue: d.cue,
       hot: [...d.hotCues],
       loop: d.loop ? { ...d.loop } : null,
@@ -446,6 +449,7 @@ export class RoomSession {
     }
     pos = Math.max(0, Math.min(d.duration, pos));
     const atEnd = snap.speed > 0 && pos >= d.duration;
+    if (typeof snap.mt === "boolean" && snap.mt !== d.masterTempo) void d.setMasterTempo(snap.mt);
     d.follow({ pos, speed: atEnd ? 0 : snap.speed, playing: atEnd ? false : snap.playing, pitch: snap.pitch, cue: snap.cue, hot: snap.hot ?? [], loop: snap.loop });
   }
 

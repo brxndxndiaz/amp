@@ -30,6 +30,21 @@ export const SECONDS_PER_TURN = 1.8;
 /** CDJs search in frames of 1/75 s, as on a CD. */
 export const FRAMES_PER_SECOND = 75;
 
+/** Signalsmith Stretch's node (public/stretch.mjs, MIT): shifts pitch in real time. */
+type Stretch = AudioWorkletNode & {
+  schedule(o: { semitones?: number; output?: number; active?: boolean }): Promise<unknown>;
+  start(when?: number): Promise<unknown>;
+  latency(): Promise<number>;
+  configure(o: { blockMs?: number; intervalMs?: number }): Promise<unknown>;
+};
+type StretchFactory = (ctx: BaseAudioContext, o?: AudioWorkletNodeOptions) => Promise<Stretch>;
+let factory: Promise<StretchFactory> | null = null;
+function stretchFactory(): Promise<StretchFactory> {
+  // Loaded only when a deck needs it, and kept out of the bundle: it builds its own worklet from its source.
+  const url = "/stretch.mjs";
+  return (factory ??= import(/* @vite-ignore */ url).then((m: { default: StretchFactory }) => m.default));
+}
+
 export class Deck {
   readonly out: GainNode;
   buf: AudioBuffer | null = null;
@@ -43,6 +58,19 @@ export class Deck {
   grid: Grid | null = null;
 
   private src: AudioBufferSourceNode | null = null;
+  /**
+   * MASTER TEMPO (key lock), as on a CDJ: the tempo fader, SYNC and the jog's
+   * nudge change the speed but not the key. The source still plays faster or
+   * slower (so position, loops and sync stay sample-exact); a pitch shifter after
+   * it takes the pitch back by the same amount. The shifter needs a moment of
+   * audio to work on, so the source runs that far ahead and what you hear is
+   * still exactly where the deck says it is. Scratching and playing backwards
+   * skip it: a record changes pitch with speed.
+   */
+  masterTempo = false;
+  private mt: Stretch | null = null;
+  private mtLatency = 0;
+  private srcLocked = false;
   private srcGain: GainNode | null = null;
   private srcReversed = false;
   private anchorAt = 0;
@@ -52,6 +80,8 @@ export class Deck {
   playing = false;
   /** Tempo fader, percent. */
   pitch = 0;
+  /** The tempo fader's range, ± percent, as on a CDJ (8, 16, or WIDE 50). */
+  tempoRange = 8;
   /** Jog bend, as a fraction of the speed (0.1 = 10% faster for now). */
   private bend = 0;
   cue = 0;
@@ -100,7 +130,8 @@ export class Deck {
    */
   follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null }): void {
     if (!this.buf) return;
-    this.pitch = Math.max(-8, Math.min(8, f.pitch));
+    this.pitch = Math.max(-50, Math.min(50, f.pitch));
+    while (Math.abs(this.pitch) > this.tempoRange && this.tempoRange < 50) this.tempoRange = this.tempoRange === 8 ? 16 : 50;
     this.bend = 0;
     this.cue = f.cue;
     this.hotCues = [0, 1, 2, 3].map((i) => (typeof f.hot[i] === "number" ? f.hot[i] : null));
@@ -121,9 +152,11 @@ export class Deck {
       this.anchor(now, nudged);
       this.slewBase = f.speed; // after anchor(), which clears it
       this.src.playbackRate.setValueAtTime(nudged, this.ctx.currentTime);
+      if (this.srcLocked) this.lockPitch(nudged);
     } else if (this.slewBase !== null && this.src) {
       this.anchor(now, f.speed);
       this.src.playbackRate.setValueAtTime(Math.abs(f.speed) || 0.0001, this.ctx.currentTime);
+      if (this.srcLocked) this.lockPitch(f.speed);
     }
     this.onChange();
   }
@@ -381,6 +414,33 @@ export class Deck {
     src.stop(now + 0.065);
   }
 
+  /** MASTER TEMPO on or off. Resolves once the pitch shifter is ready (the first time it loads). */
+  async setMasterTempo(on: boolean): Promise<void> {
+    if (on && !this.mt) {
+      try {
+        const make = await stretchFactory();
+        const node = await make(this.ctx, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+        await node.configure({ blockMs: 70, intervalMs: 15 });
+        await node.start();
+        this.mtLatency = await node.latency();
+        node.connect(this.out);
+        this.mt = node;
+      } catch {
+        on = false; // no AudioWorklet here: plain tempo, as before
+      }
+    }
+    if (on === this.masterTempo) return;
+    this.masterTempo = on;
+    if (this.src && !this.scratching && (this.playing || this.previewing)) this.run(this.position(), this.speed);
+    this.onChange();
+  }
+
+  /** Semitones that undo the pitch change of playing at `speed`. */
+  private lockPitch(speed: number): void {
+    if (!this.mt) return;
+    void this.mt.schedule({ semitones: -12 * Math.log2(Math.max(0.05, Math.abs(speed))) });
+  }
+
   /** Move while paused, as with needle search on the waveform strip. */
   seek(pos: number): void {
     if (!this.buf || this.playing) return;
@@ -389,7 +449,7 @@ export class Deck {
   }
 
   setPitch(percent: number): void {
-    this.pitch = Math.max(-8, Math.min(8, percent));
+    this.pitch = Math.max(-this.tempoRange, Math.min(this.tempoRange, percent));
     this.retime();
     this.onChange();
   }
@@ -485,6 +545,7 @@ export class Deck {
     const pos = this.position();
     this.anchor(pos, this.rate);
     this.src.playbackRate.setValueAtTime(this.rate, this.ctx.currentTime);
+    if (this.srcLocked) this.lockPitch(this.rate);
   }
 
   /** Play from `pos` at `speed` (0 holds the deck still). */
@@ -508,14 +569,19 @@ export class Deck {
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0, now);
     g.gain.linearRampToValueAtTime(1, now + FADE);
-    src.connect(g).connect(this.out);
-    let offset = pos;
+    const locked = this.masterTempo && !!this.mt && !this.scratching && !backwards;
+    src.connect(g).connect(locked ? this.mt! : this.out);
+    if (locked) this.lockPitch(speed);
+    // Through the pitch shifter, sound comes out mtLatency later: start that much further on.
+    let offset = locked ? pos + this.mtLatency * Math.abs(speed) : pos;
     if (backwards) {
       offset = this.buf.duration - pos;
     } else if (this.loop && pos < this.loop.end) {
       src.loopStart = this.loop.start;
       src.loopEnd = this.loop.end;
       src.loop = true;
+      const len = this.loop.end - this.loop.start;
+      if (offset >= this.loop.end && len > 0) offset = this.loop.start + ((offset - this.loop.start) % len);
     }
     const decoded = this.buf.duration;
     src.start(now, Math.max(0, Math.min(decoded - 0.001, offset)));
@@ -536,6 +602,7 @@ export class Deck {
     this.src = src;
     this.srcGain = g;
     this.srcReversed = backwards;
+    this.srcLocked = locked;
   }
 
   private stopSource(): void {

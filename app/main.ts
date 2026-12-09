@@ -172,6 +172,9 @@ function lastMode(): string { try { return localStorage.getItem("amp.mode") ?? "
 async function start(deferRoom = false): Promise<void> {
   unlockAudio();
   decks = { a: new Deck(ctx), b: new Deck(ctx) };
+  // MASTER TEMPO on unless you turned it off: SYNC and the tempo fader keep the key.
+  const mtOn = (() => { try { return localStorage.getItem("amp.mt") !== "off"; } catch { return true; } })();
+  for (const d of [decks.a, decks.b]) void d.setMasterTempo(mtOn);
   mixer = new Mixer(ctx, { a: decks.a.out, b: decks.b.out });
   mixer.output.connect(ctx.destination); // the headphone mix (claude/amp.md, "Headphones")
   decks.a.onChange = decks.b.onChange = refresh;
@@ -283,7 +286,7 @@ function head(ch: Ch): string {
     <div class="headtop"><span class="mono small deckname">DECK ${ch.toUpperCase()}<span class="who" data-who></span></span><span class="lamp mono small" data-lamp>○ OFF AIR</span></div>
     <div class="trackrow">
       <div class="trackinfo"><div class="title muted" data-title>no track loaded</div><div class="mono small muted" data-times>--:--  --:--</div></div>
-      <div class="bpmbox"><div class="bpm" data-bpm>---.-</div><div class="mono small muted"><span class="fg" data-key>--</span>  <span data-pitch>0.0%</span>  ±8  <span class="later">MT</span></div></div>
+      <div class="bpmbox"><div class="bpm" data-bpm>---.-</div><div class="mono small muted"><span class="fg" data-key>--</span>  <span data-pitch>0.0%</span>  <button type="button" class="rangebtn" data-range title="tempo range">±8</button> <button type="button" class="mtbtn" data-mt aria-pressed="false" title="master tempo: change tempo without changing the key">MT</button></div></div>
     </div>
     <canvas class="overview" data-overview aria-label="deck ${ch.toUpperCase()} whole track; tap to move while paused"></canvas>
   </div>`;
@@ -434,12 +437,21 @@ function buildScreen(): void {
     press(inDeck(ch, "[data-play]"), own(() => d().playPause()));
     press(inDeck(ch, "[data-sync]"), own(() => sync(ch)));
     press(inDeck(ch, "[data-vinyl]"), own(() => toggleVinyl(ch)));
+    $$<HTMLElement>(`.head[data-ch="${ch}"] [data-mt]`).forEach((b) => press(b, own(() => toggleMasterTempo(ch))));
+    // Tempo range ±8 → ±16 → WIDE ±50 → ±8 (it won't narrow past where the fader is).
+    $$<HTMLElement>(`.head[data-ch="${ch}"] [data-range]`).forEach((b) => press(b, own(() => {
+      const d = decks[ch], ranges = [8, 16, 50];
+      let next = ranges[(ranges.indexOf(d.tempoRange) + 1) % ranges.length];
+      while (Math.abs(d.pitch) > next) next = ranges[ranges.indexOf(next) + 1] ?? 50;
+      d.tempoRange = next;
+      refresh();
+    })));
     allInDeck(ch, "[data-hot]").forEach((b) => press(b, own(() => d().hotCue(Number(b.dataset.hot)))));
     allInDeck(ch, "[data-loop]").forEach((b) => press(b, own(() => d().toggleLoop(Number(b.dataset.loop)))));
     wireJog(inDeck<HTMLCanvasElement>(ch, "[data-jog]"), ch);
     drag(inDeck(ch, "[data-tempo]"), (_x, fy) => {
       if (!mine(ch)) return;
-      let pct = (fy * 2 - 1) * 8; // minus at the top, plus at the bottom, like a CDJ
+      let pct = (fy * 2 - 1) * decks[ch].tempoRange; // minus at the top, plus at the bottom, like a CDJ
       if (Math.abs(pct) < 0.15) pct = 0;
       d().setPitch(Math.round(pct * 10) / 10);
     });
@@ -789,9 +801,12 @@ function sync(ch: Ch = cur): void {
   if (!me.grid || !them.grid || !them.buf) return;
   // Their tempo, or double or half of it (half time / double time): whichever the fader reaches with the least change.
   const theirs = tempoOf(them);
-  const options = [1, 2, 0.5].map((r) => ({ r, pct: ((theirs * r) / me.grid!.bpm - 1) * 100 })).filter((o) => Math.abs(o.pct) <= 8);
+  // Past the fader's range, the range widens (±16, then WIDE ±50) as a DJ would switch it on a CDJ;
+  // with MASTER TEMPO the key stays put however far it goes.
+  const options = [1, 2, 0.5].map((r) => ({ r, pct: ((theirs * r) / me.grid!.bpm - 1) * 100 })).filter((o) => Math.abs(o.pct) <= 50);
   if (!options.length) { flashDeck(ch, `${Math.round(me.grid.bpm)} and ${Math.round(theirs)} BPM are too far apart to sync`); return; }
   const best = options.reduce((a, b) => (Math.abs(b.pct) < Math.abs(a.pct) ? b : a));
+  while (Math.abs(best.pct) > me.tempoRange && me.tempoRange < 50) me.tempoRange = me.tempoRange === 8 ? 16 : 50;
   me.setPitch(Math.round(best.pct * 100) / 100);
   if (me.playing && them.playing) {
     const a = beatPhase(me)!, b = beatPhase(them)!;
@@ -1044,6 +1059,13 @@ async function afterSignIn(credential: string | { accessToken: string }): Promis
   accountBadge();
   void accountChrome();
   void homeAccount();
+}
+
+/** MASTER TEMPO for a deck; the choice is remembered for next time. */
+function toggleMasterTempo(ch: Ch): void {
+  const on = !decks[ch].masterTempo;
+  void decks[ch].setMasterTempo(on).then(() => { decks[ch].onMotion(); refresh(); });
+  try { localStorage.setItem("amp.mt", on ? "on" : "off"); } catch { /* private mode */ }
 }
 
 /** A short note in place of a deck's track title (why SYNC didn't, say). */
@@ -1737,8 +1759,8 @@ function keyColor(code: string): string | null {
  * Keys are read by position (e.code), so they sit in the same place on AZERTY or QWERTZ.
  */
 const DECK_KEYS: Record<Ch, Record<string, string>> = {
-  a: { cue: "KeyD", play: "KeyF", sync: "KeyS", back: "KeyE", fwd: "KeyR", down: "KeyQ", up: "KeyW", loop: "KeyV", pfl: "KeyC", h0: "Digit1", h1: "Digit2", h2: "Digit3", h3: "Digit4" },
-  b: { cue: "KeyK", play: "KeyJ", sync: "KeyL", back: "KeyU", fwd: "KeyI", down: "KeyO", up: "KeyP", loop: "KeyM", pfl: "Comma", h0: "Digit7", h1: "Digit8", h2: "Digit9", h3: "Digit0" },
+  a: { mt: "KeyT", cue: "KeyD", play: "KeyF", sync: "KeyS", back: "KeyE", fwd: "KeyR", down: "KeyQ", up: "KeyW", loop: "KeyV", pfl: "KeyC", h0: "Digit1", h1: "Digit2", h2: "Digit3", h3: "Digit4" },
+  b: { mt: "KeyY", cue: "KeyK", play: "KeyJ", sync: "KeyL", back: "KeyU", fwd: "KeyI", down: "KeyO", up: "KeyP", loop: "KeyM", pfl: "Comma", h0: "Digit7", h1: "Digit8", h2: "Digit9", h3: "Digit0" },
 };
 const cap = (code: string) => code === "Comma" ? "," : code.replace(/^(Key|Digit)/, "");
 const KEYS_SHEET = (() => {
@@ -1747,7 +1769,7 @@ const KEYS_SHEET = (() => {
   const hot = (ch: Ch) => [0, 1, 2, 3].map((i) => k(ch, "h" + i)).join("</kbd> <kbd>");
   const one = (what: string, keys: string) => `<tr><td>${what}</td><td colspan="2">${keys}</td></tr>`;
   return `<table class="keys mono small"><thead><tr><th></th><th class="a">DECK A</th><th class="b">DECK B</th></tr></thead><tbody>
-    ${row("play / pause", k("a", "play"), k("b", "play"))}${row("cue (hold to preview)", k("a", "cue"), k("b", "cue"))}${row("sync", k("a", "sync"), k("b", "sync"))}
+    ${row("play / pause", k("a", "play"), k("b", "play"))}${row("cue (hold to preview)", k("a", "cue"), k("b", "cue"))}${row("sync", k("a", "sync"), k("b", "sync"))}${row("master tempo (key lock)", k("a", "mt"), k("b", "mt"))}
     ${row("hot cues 1–4", hot("a"), hot("b"))}${row("nudge back · ahead (hold)", k("a", "back") + "</kbd> <kbd>" + k("a", "fwd"), k("b", "back") + "</kbd> <kbd>" + k("b", "fwd"))}
     ${row("tempo − · + (⇧ ×10)", k("a", "down") + "</kbd> <kbd>" + k("a", "up"), k("b", "down") + "</kbd> <kbd>" + k("b", "up"))}
     ${row("4-beat loop", k("a", "loop"), k("b", "loop"))}${row("headphones cue", k("a", "pfl"), k("b", "pfl"))}
@@ -1853,9 +1875,10 @@ function wireKeys(): void {
       if (what === "play" || what === "cue" || what === "sync") midiHost.press(ch, what, true);
       else if (what === "pfl") midiHost.press(ch, "pfl", true);
       else if (what === "loop") midiHost.loop(ch, 4);
+      else if (what === "mt") { if (!listening() && mine(ch)) toggleMasterTempo(ch); }
       else if (what === "down" || what === "up") {
         const step = (e.shiftKey ? 1 : 0.1) * (what === "up" ? 1 : -1);
-        midiHost.set("tempo", ch, Math.round((decks[ch].pitch + step) * 100) / 100);
+        if (!listening() && mine(ch)) decks[ch].setPitch(Math.round((decks[ch].pitch + step) * 100) / 100);
       } else if (what.startsWith("h")) {
         const i = Number(what.slice(1));
         if (e.shiftKey) { if (mine(ch) && !listening()) decks[ch].clearHotCue(i); }
@@ -1896,7 +1919,7 @@ const midiHost: MidiHost = {
   loop(ch, beats) { if (!listening() && mine(ch)) decks[ch].toggleLoop(beats); },
   jog: (ch) => jogs[ch],
   value(t, ch) {
-    if (t === "tempo") return decks[ch!].pitch;
+    if (t === "tempo") return (decks[ch!].pitch / decks[ch!].tempoRange) * 8;
     if (t === "xfader") return mixer.xfader;
     if (t === "phonesMix") return mixer.phones.mix;
     if (t === "phonesLevel") return mixer.phones.level;
@@ -1904,7 +1927,7 @@ const midiHost: MidiHost = {
   },
   set(t: Target, ch, v) {
     if (listening()) return;
-    if (t === "tempo") { if (mine(ch!)) decks[ch!].setPitch(v); return; }
+    if (t === "tempo") { if (mine(ch!)) decks[ch!].setPitch((v / 8) * decks[ch!].tempoRange); return; }
     if (t === "phonesMix" || t === "phonesLevel") { mixer.setPhones(t === "phonesMix" ? "mix" : "level", v); return; }
     if (!mixerOpen()) return;
     if (t === "xfader") mixer.setX(v);
@@ -2076,12 +2099,14 @@ function refresh(): void {
     const keyEl = inDeck(ch, "[data-key]");
     keyEl.textContent = deckKey || "--";
     keyEl.style.color = keyColor(deckKey) ?? "";
+    $$<HTMLElement>(`.head[data-ch="${ch}"] [data-mt]`).forEach((b) => { b.classList.toggle("on", d.masterTempo); b.setAttribute("aria-pressed", String(d.masterTempo)); });
+    $$<HTMLElement>(`.head[data-ch="${ch}"] [data-range]`).forEach((b) => { b.textContent = d.tempoRange === 50 ? "WIDE" : `±${d.tempoRange}`; b.classList.toggle("wide", d.tempoRange > 8); });
     inDeck(ch, "[data-pitch]").textContent = `${d.pitch > 0 ? "+" : ""}${d.pitch.toFixed(1)}%`;
     inDeck(ch, "[data-play]").classList.toggle("on", d.playing);
     allInDeck(ch, "[data-hot]").forEach((b) => b.classList.toggle("set", d.hotCues[Number(b.dataset.hot)] !== null));
     allInDeck(ch, "[data-loop]").forEach((b) => b.classList.toggle("on", d.loop?.beats === Number(b.dataset.loop)));
     const fader = inDeck(ch, "[data-tempo]"), knob = fader.querySelector<HTMLElement>(".knob")!;
-    knob.style.top = `${12 + ((d.pitch / 8 + 1) / 2) * (fader.clientHeight - 24) - 11}px`;
+    knob.style.top = `${12 + ((d.pitch / d.tempoRange + 1) / 2) * (fader.clientHeight - 24) - 11}px`;
     const vinyl = inDeck(ch, "[data-vinyl]");
     vinyl.classList.toggle("on", jogs[ch].mode === "vinyl");
     vinyl.setAttribute("aria-pressed", String(jogs[ch].mode === "vinyl"));
