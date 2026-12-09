@@ -218,6 +218,7 @@ async function joinRoom(justOpened: boolean): Promise<void> {
   });
   session = s;
   $("main.deck").dataset.role = s.role;
+  applyLayout();
   roomChrome();
   try {
     await s.start();
@@ -336,6 +337,7 @@ function buildScreen(): void {
     <div class="brand"><span class="logo"><span data-lampmark>${lampSvg("lampmark", "amp: the lamp shows which deck is on air")}</span><span>amp</span></span><button type="button" class="roomchip mono" id="roomChip" hidden></button></div>
     <button type="button" class="roomchip mono" id="midiChip" hidden>CONTROLLER</button>
     <button type="button" class="roomchip mono" id="keysChip" aria-label="keyboard shortcuts" title="keyboard shortcuts (?)">KEYS</button>
+    <button type="button" class="acctchip" id="accountChip" aria-label="your account: sign in or out"><span class="avatar" data-avatar hidden></span><span class="mono" data-acctname>SIGN IN</span></button>
     <div class="deckswitch" role="group" aria-label="which deck the controls drive">
       <button type="button" class="ds a on" data-deck="a">A</button><button type="button" class="ds b" data-deck="b">B</button>
     </div>
@@ -538,7 +540,9 @@ function buildScreen(): void {
   $("#midiClose").addEventListener("click", closeMidiSheet);
   $("#midiSheet").addEventListener("click", (e) => { if (e.target === $("#midiSheet")) closeMidiSheet(); });
   $("#midiConnect").addEventListener("click", () => void midi?.connect());
-  $("#accountBtn").addEventListener("click", () => { $("#accountSheet").hidden = false; void accountChrome(); });
+  const openAccount = () => { $("#accountSheet").hidden = false; void accountChrome(); };
+  $("#accountBtn").addEventListener("click", openAccount);
+  $("#accountChip").addEventListener("click", openAccount);
   $("#accountClose").addEventListener("click", () => { $("#accountSheet").hidden = true; });
   $("#accountSheet").addEventListener("click", (e) => { if (e.target === $("#accountSheet")) $("#accountSheet").hidden = true; });
   // The lamp and name go home (alone): to open a room or come back later.
@@ -561,7 +565,8 @@ function applyLayout(): void {
   layout = next;
   main.dataset.layout = layout;
   // A laptop or bigger: one screen, as in rekordbox's performance view: both decks, the mixer between them, the library below.
-  one = layout === "booth" && innerWidth >= 1180 && innerHeight >= 780;
+  // (Listeners have no decks to play: their page is its own, narrower layout.)
+  one = layout === "booth" && innerWidth >= 1180 && innerHeight >= 780 && main.dataset.role !== "listen";
   main.dataset.one = one ? "1" : "";
   if (layout === "booth" && tab === "MIX") tab = "DECK"; // the mixer is always out in the booth
   midiChrome();
@@ -1083,8 +1088,19 @@ function flashNote(note: string): void {
 
 function accountBadge(): void {
   const b = document.querySelector("#accountBtn span");
-  if (b) b.textContent = account.signedIn ? (account.name?.split(" ")[0] || "signed in").slice(0, 10) : "account";
+  const first = (account.name?.split(" ")[0] || "signed in").slice(0, 12);
+  if (b) b.textContent = account.signedIn ? first : "account";
   document.querySelector("#accountBtn")?.classList.toggle("on", account.signedIn);
+  // Top right: who's signed in, one tap from signing out (or in).
+  const chip = document.querySelector<HTMLElement>("#accountChip");
+  if (chip) {
+    chip.classList.toggle("on", account.signedIn);
+    chip.querySelector("[data-acctname]")!.textContent = account.signedIn ? first : "SIGN IN";
+    const av = chip.querySelector<HTMLElement>("[data-avatar]")!;
+    av.hidden = !account.signedIn;
+    av.textContent = account.picture ? "" : first.slice(0, 1).toUpperCase();
+    av.style.backgroundImage = account.picture ? `url("${account.picture.replace(/"/g, "")}")` : "";
+  }
 }
 
 async function accountChrome(): Promise<void> {
@@ -1114,7 +1130,11 @@ async function homeAccount(): Promise<void> {
   const el = document.querySelector<HTMLElement>("#homeAccount");
   if (!el) return;
   account = await whoAmI();
-  if (account.signedIn) { el.innerHTML = `<p class="muted small homesigned">signed in as ${escapeHtml(account.name || "you")} · your library is on every device</p>`; return; }
+  if (account.signedIn) {
+    el.innerHTML = `<p class="muted small homesigned">signed in as ${escapeHtml(account.name || "you")} · your library is on every device · <button type="button" class="linkbtn" id="homeSignOut">sign out</button></p>`;
+    $("#homeSignOut").addEventListener("click", async () => { await signOut(); account = { signedIn: false }; accountBadge(); void homeAccount(); });
+    return;
+  }
   signInButton(el);
 }
 
@@ -1632,7 +1652,7 @@ function renderList(): void {
   if (!yours.length && !room.length && !reopen.length) {
     html += q ? `<p class="muted small empty">nothing matches “${escapeHtml(q)}”.</p>`
       : `<div class="emptylib"><p>your tracks go here. amp reads them where they are and finds each one's BPM, key and beat grid before you load it.</p>
-        <div class="emptyacts"><button type="button" class="btn fg" data-pick="${canPickFolders() ? "#addFolder" : "#addFile"}">${canPickFolders() ? "add a folder of tracks" : "add tracks"}</button>${account.signedIn ? "" : `<button type="button" class="btn ghost" data-pick="#accountBtn">sign in to bring your library</button>`}</div></div>`;
+        <div class="emptyacts"><button type="button" class="btn fg" data-pick="${canPickFolders() ? "#addFolder" : "#addFile"}">${canPickFolders() ? "add a folder of tracks" : "add tracks"}</button>${account.signedIn ? "" : `<button type="button" class="btn ghost" data-pick="#accountChip">sign in to bring your library</button>`}</div></div>`;
   }
   if (html === lastList) return;
   lastList = html;
@@ -1837,7 +1857,7 @@ function wireKeys(): void {
       return;
     }
     if (e.key === "?") { sheet($("#keysSheet").hidden); e.preventDefault(); return; }
-    if (e.key === "Escape") { sheet(false); $("#accountSheet").hidden = true; return; }
+    if (e.key === "Escape") { sheet(false); $("#accountSheet").hidden = true; $("#sheet").hidden = true; return; }
     if (!$("#keysSheet").hidden || !$("#accountSheet").hidden || !$("#sheet").hidden) return;
     if (!$("main.deck") || $("main.deck").offsetParent === null) return;
 

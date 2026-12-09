@@ -45,6 +45,26 @@ function stretchFactory(): Promise<StretchFactory> {
   return (factory ??= import(/* @vite-ignore */ url).then((m: { default: StretchFactory }) => m.default));
 }
 
+/**
+ * The audio clock at the speakers, for drawing. The audio clock moves in steps
+ * (one audio block at a time), so the drawing runs on the screen's clock
+ * (performance.now) plus an offset to the audio clock. The offset follows the
+ * top of the steps (each step lands late, never early) and eases down only
+ * slowly, so the picture moves at an even speed; a real jump snaps it.
+ */
+const clocks = new WeakMap<BaseAudioContext, number>();
+function displayTime(ctx: AudioContext): number {
+  const now = performance.now() / 1000;
+  const target = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0);
+  if (ctx.state !== "running") { clocks.delete(ctx); return target; }
+  const seen = target - now;
+  let off = clocks.get(ctx);
+  if (off === undefined || Math.abs(seen - off) > 0.05) off = seen;
+  else off += (seen - off) * (seen > off ? 0.15 : 0.01);
+  clocks.set(ctx, off);
+  return now + off;
+}
+
 export class Deck {
   readonly out: GainNode;
   buf: AudioBuffer | null = null;
@@ -295,6 +315,16 @@ export class Deck {
   /** How far scheduling runs ahead of hearing, in seconds of audio time. */
   lead(): number {
     return Math.max(0, this.ctx.currentTime - this.heardTime());
+  }
+
+  /**
+   * Where the deck is for drawing: at the moment the speakers play, read from
+   * the output timestamp and carried forward with the screen's own clock. The
+   * audio clock alone moves in uneven steps (every 3–10 ms, by audio block), so a
+   * waveform drawn from it stutters even when the sound is perfectly smooth.
+   */
+  displayPosition(): number {
+    return this.positionAt(displayTime(this.ctx));
   }
 
   /** Where the deck is now, in seconds of track (at the audio clock, what is being scheduled). */

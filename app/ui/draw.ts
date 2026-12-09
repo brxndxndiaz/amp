@@ -74,7 +74,7 @@ function drawLane(g: CanvasRenderingContext2D, lane: Lane, x0: number, y0: numbe
     g.restore();
     return;
   }
-  const pos = deck.position();
+  const pos = deck.displayPosition();
   // Track seconds per pixel: real time scaled by this deck's own speed.
   const secPerPx = (realSpan * Math.max(0.01, deck.tempoRate)) / w;
   const span = secPerPx * w;
@@ -173,7 +173,7 @@ export function drawOverview(c: HTMLCanvasElement, deck: Deck, img: { dim: HTMLC
   const px = (t: number) => (t / deck.duration) * w;
   if (img) {
     g.drawImage(img.dim, 0, 0, w, h);
-    const played = px(deck.position());
+    const played = px(deck.displayPosition());
     g.drawImage(img.lit, 0, 0, played * (img.lit.width / w), img.lit.height, 0, 0, played, h);
   }
   if (deck.loop) {
@@ -183,7 +183,7 @@ export function drawOverview(c: HTMLCanvasElement, deck: Deck, img: { dim: HTMLC
   const cx = px(deck.cue);
   g.fillStyle = accent;
   g.beginPath(); g.moveTo(cx - 5 * dpr, 0); g.lineTo(cx + 5 * dpr, 0); g.lineTo(cx, 7 * dpr); g.fill();
-  line(g, px(deck.position()), 0, px(deck.position()), h, COLORS.head, 2 * dpr);
+  line(g, px(deck.displayPosition()), 0, px(deck.displayPosition()), h, COLORS.head, 2 * dpr);
 }
 
 export function drawJog(c: HTMLCanvasElement, deck: Deck, touched: "none" | "top" | "ring", accent: string, mode: "cdj" | "vinyl" = "vinyl", top = 0.75): void {
@@ -210,7 +210,7 @@ export function drawJog(c: HTMLCanvasElement, deck: Deck, touched: "none" | "top
   g.lineWidth = 1 * dpr;
   g.stroke();
   // Position marker: one turn per 1.8 s of track, like a record at 33 1/3.
-  const pos = deck.position();
+  const pos = deck.displayPosition();
   const ang = ((pos % SECONDS_PER_TURN) / SECONDS_PER_TURN) * Math.PI * 2;
   line(g, cx + Math.sin(ang) * ri * 0.72, cy - Math.cos(ang) * ri * 0.72, cx + Math.sin(ang) * ri * 0.98, cy - Math.cos(ang) * ri * 0.98, COLORS.head, 4 * dpr);
   const t = deck.buf ? clock(pos) : "--:--";
