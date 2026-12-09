@@ -12,6 +12,7 @@
  */
 import { analyse, toAnalysisPcm } from "./analysis/client";
 import { ANALYSIS_VERSION, type AnalysisResult, type FittedGrid } from "./analysis/types";
+import { alignToTransients } from "./analysis/grid";
 import { Deck, SECONDS_PER_TURN, type Grid, type Loop } from "./deck/engine";
 import { Jog } from "./deck/jog";
 import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
@@ -301,6 +302,7 @@ function head(ch: Ch): string {
     <div class="gridbar" data-gridbar hidden>
       <button type="button" class="gb" data-g="left" title="move the grid earlier (hold)">◀ GRID</button>
       <button type="button" class="gb" data-g="right" title="move the grid later (hold)">GRID ▶</button>
+      <button type="button" class="gb fg" data-g="auto" title="line the grid up with the kicks and transients of the whole track">AUTO</button>
       <button type="button" class="gb fg" data-g="one" title="the beat at the playhead is the 1 of a bar">SET 1 HERE</button>
       <button type="button" class="gb" data-g="slower" title="BPM −0.01 (hold)">BPM −</button>
       <button type="button" class="gb" data-g="faster" title="BPM +0.01 (hold)">BPM +</button>
@@ -1140,7 +1142,7 @@ async function afterSignIn(credential: string | { accessToken: string }): Promis
 // When amp's analysis puts the grid or the "1" in the wrong place, fix it as in
 // rekordbox: move it, say where the 1 is, or change the BPM. Every change keeps the
 // beat nearest the playhead where it is, so you fix it by ear and by eye at one spot.
-type GridEdit = "left" | "right" | "one" | "slower" | "faster" | "half" | "double" | "reset";
+type GridEdit = "left" | "right" | "one" | "slower" | "faster" | "half" | "double" | "reset" | "auto";
 const gridOpen: Record<Ch, boolean> = { a: false, b: false };
 function editGrid(ch: Ch, what: GridEdit, fine = false): void {
   const d = decks[ch], t = loaded[ch];
@@ -1151,6 +1153,23 @@ function editGrid(ch: Ch, what: GridEdit, fine = false): void {
     const orig = (a?.grid as (FittedGrid & { original?: Grid }) | null)?.original;
     if (!orig) return;
     applyGrid(ch, { ...a!.grid!, ...orig, edited: false, original: undefined });
+    return;
+  }
+  if (what === "auto") {
+    // The whole track's transients decide tempo and phase; the 1 stays on the same bar line.
+    if (!d.buf || d.partial) { flashDeck(ch, "the whole track is still loading"); return; }
+    const buf = d.buf, sr = buf.sampleRate, mono = new Float32Array(buf.length);
+    for (let c = 0; c < buf.numberOfChannels; c++) { const x = buf.getChannelData(c); for (let i = 0; i < x.length; i++) mono[i] += x[i] / buf.numberOfChannels; }
+    const old = d.grid;
+    const fit = alignToTransients(mono, sr, old.bpm, old.first);
+    const p2 = 60 / fit.bpm, pos2 = d.position();
+    // keep the 1 where it was nearest the playhead
+    const oldPer = 60 / old.bpm, k = Math.round((pos2 - old.first) / oldPer), bar = (((k - old.downbeat) % 4) + 4) % 4;
+    const oneAt = old.first + (k - bar) * oldPer;
+    const downbeatNew = ((Math.round((oneAt - fit.first) / p2) % 4) + 4) % 4;
+    const base = a?.grid ?? (old as FittedGrid);
+    applyGrid(ch, { ...base, bpm: fit.bpm, first: fit.first, downbeat: downbeatNew, edited: true, unsure: false, original: (base as FittedGrid & { original?: Grid }).original ?? { bpm: old.bpm, first: old.first, downbeat: old.downbeat } });
+    flashDeck(ch, `grid on the transients · ${fit.bpm} BPM`);
     return;
   }
   const g = d.grid, period = 60 / g.bpm, pos = d.position();

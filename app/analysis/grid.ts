@@ -64,13 +64,9 @@ export function fitGrid(ticks: number[], bpm: number, confidence: number, pcm: F
   if (lowOnsets(pcm, sr, first + period / 2, period) > lowOnsets(pcm, sr, first, period) * 1.15) {
     first = (first + period / 2) % period;
   }
-  // Then slide the grid up to 30 ms either way, onto where the kicks start.
-  let best = first, bestScore = -1;
-  for (let d = -0.03; d <= 0.0301; d += 0.001) {
-    const score = lowOnsets(pcm, sr, first + d, period, 0.012);
-    if (score > bestScore) { bestScore = score; best = first + d; }
-  }
-  first = ((best % period) + period) % period;
+  // Then line the grid up with the track's own transients (kicks first), tempo and phase together.
+  const tight = alignToTransients(pcm, sr, exactBpm, first);
+  exactBpm = tight.bpm; period = 60 / exactBpm; first = tight.first;
 
   return {
     bpm: Math.round(exactBpm * 100) / 100,
@@ -130,4 +126,89 @@ const MAJOR: Record<string, number> = { B: 1, "F#": 2, Gb: 2, "C#": 3, Db: 3, "G
 export function toKeyCode(key: string, scale: string): string {
   const n = (scale === "minor" ? MINOR : MAJOR)[key];
   return n ? `${n}${scale === "minor" ? "A" : "B"}` : "?";
+}
+
+// ---------- the grid on the transients ----------
+/**
+ * Where notes start: the rise in energy every 5 ms, the low end (kicks) counted
+ * twice as much as the rest. Positive changes of log energy, so a quiet intro's
+ * kick counts as much as a loud drop's.
+ */
+export const ONSET_RATE = 200;
+/** The envelope, and its exact frames per second (sr / a whole number of samples, so not quite 200). */
+export function onsetEnvelope(pcm: Float32Array, sr: number): { env: Float32Array; rate: number } {
+  const hop = Math.round(sr / ONSET_RATE);
+  const n = Math.floor(pcm.length / hop);
+  const env = new Float32Array(n);
+  const a = Math.exp((-2 * Math.PI * 150) / sr);
+  let y = 0, prevLow = 0, prevAll = 0;
+  for (let f = 0; f < n; f++) {
+    let low = 0, all = 0;
+    for (let i = f * hop, end = i + hop; i < end; i++) {
+      const x = pcm[i];
+      y = (1 - a) * x + a * y;
+      low += y * y; all += x * x;
+    }
+    const l = Math.log(1e-9 + low), w = Math.log(1e-9 + all);
+    env[f] = f ? 2 * Math.max(0, l - prevLow) + Math.max(0, w - prevAll) : 0;
+    prevLow = l; prevAll = w;
+  }
+  return { env, rate: sr / hop };
+}
+
+/** How much onset energy sits on a grid's beats. */
+function combScore({ env, rate }: { env: Float32Array; rate: number }, bpm: number, first: number): number {
+  const per = (60 / bpm) * rate;
+  let sum = 0;
+  for (let x = first * rate; x < env.length - 1; x += per) {
+    const i = Math.floor(x), f = x - i;
+    sum += env[i] * (1 - f) + env[i + 1] * f;
+  }
+  return sum;
+}
+
+/**
+ * The grid, tightened onto the transients, as a DJ would by ear and eye: try
+ * tempos close to the detected one (±0.5%) and every phase of the beat, and keep
+ * the one whose beats land on the most onset energy across the whole track. Coarse
+ * first (0.01 BPM, 2 ms), then fine (0.001 BPM, 0.25 ms). A whole BPM wins
+ * if it does nearly as well (within 3%), since that's how most music is made.
+ */
+export function alignToTransients(pcm: Float32Array, sr: number, bpm: number, first: number, env = onsetEnvelope(pcm, sr)): { bpm: number; first: number } {
+  // a halved or doubled guess (someone pressed ½ or ×2) comes back into the DJ range first
+  while (bpm < 78) bpm *= 2;
+  while (bpm > 180) bpm /= 2;
+  const bestPhase = (b: number, around: number | null, span: number, step: number) => {
+    const per = 60 / b;
+    let best = { first: around ?? 0, score: -1 };
+    const from = around === null ? 0 : around - span, to = around === null ? per : around + span;
+    for (let f = from; f < to; f += step) {
+      const ff = ((f % per) + per) % per;
+      const sc = combScore(env, b, ff);
+      if (sc > best.score) best = { first: ff, score: sc };
+    }
+    return best;
+  };
+  let top = { bpm, ...bestPhase(bpm, null, 0, 0.002) };
+  for (let b = bpm * 0.995; b <= bpm * 1.005; b += 0.01) {
+    const p = bestPhase(b, null, 0, 0.002);
+    if (p.score > top.score) top = { bpm: b, ...p };
+  }
+  for (let b = top.bpm - 0.012; b <= top.bpm + 0.012; b += 0.001) {
+    const p = bestPhase(b, top.first, 0.006, 0.00025);
+    if (p.score > top.score) top = { bpm: b, ...p };
+  }
+  // A whole BPM unless the track clearly isn't on one: .5 only when it fits clearly better.
+  const whole = Math.round(top.bpm);
+  if (Math.abs(whole - top.bpm) <= 0.3) {
+    const p = bestPhase(whole, null, 0, 0.0005);
+    if (p.score >= top.score * 0.97) return { bpm: whole, first: p.first };
+  }
+  const half = Math.round(top.bpm * 2) / 2;
+  if (half !== whole && Math.abs(half - top.bpm) <= 0.15) {
+    const p = bestPhase(half, null, 0, 0.0005);
+    if (p.score >= top.score * 0.995) return { bpm: half, first: p.first };
+  }
+  void first;
+  return { bpm: Math.round(top.bpm * 1000) / 1000, first: top.first };
 }
