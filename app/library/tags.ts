@@ -16,7 +16,12 @@ export interface Tags {
   cover?: Blob;
   /** Length in seconds, from the file's header (MP3), before decoding. */
   duration?: number;
+  /** Hot cues another DJ app wrote into the file (Serato), by pad: 0 = A. Seconds. */
+  hotCues?: { pad: number; at: number; name?: string }[];
 }
+
+/** Bump when tag reading learns something new, so tracks read before are read again. */
+export const TAGS_VERSION = 2;
 
 /** How many bytes from the start usually hold the tags (cover art included). */
 export const TAG_BYTES = 512 * 1024;
@@ -103,6 +108,7 @@ function id3(b: Uint8Array): Tags {
       case "TBPM": case "TBP": t.bpm = bpmOf(text(enc, body.subarray(1))); break;
       case "TKEY": case "TKE": t.key = camelot(text(enc, body.subarray(1))); break;
       case "APIC": case "PIC": if (!t.cover) t.cover = picture(body, v === 2); break;
+      case "GEOB": { const c = seratoGeob(body); if (c) t.hotCues = c; break; }
     }
   }
   return t;
@@ -145,6 +151,7 @@ async function flac(b: Uint8Array, read: (n: number) => Promise<ArrayBuffer>): P
           case "ALBUM": t.album ??= val; break;
           case "BPM": case "TEMPO": t.bpm ??= bpmOf(val); break;
           case "INITIALKEY": case "KEY": t.key ??= camelot(val); break;
+          case "SERATO_MARKERS_V2": t.hotCues ??= seratoWrapped(val); break;
         }
       }
     } else if (type === 6 && !t.cover) {
@@ -192,10 +199,13 @@ async function mp4(b: Uint8Array, read: (n: number) => Promise<ArrayBuffer>): Pr
   }
   function item(n: string, start: number, end: number): void {
     let p = start;
-    while (p + 16 <= end) {
+    let free = ""; // a ---- item's own name, like "markersv2"
+    while (p + 12 <= end) {
       const size = dv().getUint32(p);
-      if (size < 16) return;
-      if (name(p) === "data") {
+      if (size < 12) return;
+      if (name(p) === "name") free = latin1.decode(b.subarray(p + 12, p + size));
+      if (n === "----" && name(p) === "data" && free === "markersv2") t.hotCues ??= seratoWrapped(utf8.decode(b.subarray(p + 16, p + size)));
+      if (size >= 16 && name(p) === "data") {
         const kind = dv().getUint32(p + 8) & 0xffffff;
         const body = b.subarray(p + 16, p + size);
         if (n === "©nam") t.title = utf8.decode(body);
@@ -272,4 +282,72 @@ function mp3Duration(b: Uint8Array, start: number, size: number): number | undef
     return size > o ? ((size - o) * 8) / (BITRATES[bi] * 1000) : undefined;
   }
   return undefined;
+}
+
+// ---------- Serato's hot cues ----------
+// Serato DJ writes its cues into the file: an ID3 GEOB frame "Serato Markers2" (MP3,
+// AIFF, WAV), or the same bytes in base64 in a Vorbis comment (FLAC) or an MP4
+// freeform atom. Inside: 0x01 0x01, then base64 of 0x01 0x01 and named entries
+// (name\0, uint32 length, data). A CUE entry: 0, pad, uint32 milliseconds, 0, RGB, 0 0, name\0.
+
+function b64(text: string): Uint8Array {
+  let s = text.replace(/[^A-Za-z0-9+/]/g, "");
+  if (s.length % 4 === 1) s = s.slice(0, -1); // Serato sometimes leaves one stray character
+  s += "=".repeat((4 - (s.length % 4)) % 4);
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** The GEOB frame's body: encoding, mime\0, file name\0, description\0, data. */
+function seratoGeob(body: Uint8Array): Tags["hotCues"] | undefined {
+  let o = 1;
+  const z = () => { const e = body.indexOf(0, o); const v = latin1.decode(body.subarray(o, e < 0 ? body.length : e)); o = e < 0 ? body.length : e + 1; return v; };
+  z(); z();
+  if (z() !== "Serato Markers2") return undefined;
+  return seratoPayload(body.subarray(o));
+}
+
+/** FLAC / MP4: base64 of "application/octet-stream\0\0Serato Markers2\0" and the payload. */
+function seratoWrapped(text: string): Tags["hotCues"] | undefined {
+  try {
+    const raw = b64(text);
+    const mark = "Serato Markers2\0";
+    const at = latin1.decode(raw).indexOf(mark);
+    return seratoPayload(at >= 0 ? raw.subarray(at + mark.length) : raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function seratoPayload(p: Uint8Array): Tags["hotCues"] | undefined {
+  try {
+    if (p[0] !== 1 || p[1] !== 1) return undefined;
+    const end = p.indexOf(0, 2);
+    const d = b64(latin1.decode(p.subarray(2, end < 0 ? p.length : end)));
+    if (d[0] !== 1 || d[1] !== 1) return undefined;
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    const cues: NonNullable<Tags["hotCues"]> = [];
+    let o = 2;
+    while (o < d.length) {
+      const e = d.indexOf(0, o);
+      if (e <= o) break;
+      const name = latin1.decode(d.subarray(o, e));
+      o = e + 1;
+      if (o + 4 > d.length) break;
+      const len = dv.getUint32(o);
+      o += 4;
+      if (name === "CUE" && len >= 13) {
+        const pad = d[o + 1], ms = dv.getUint32(o + 2);
+        const ne = d.indexOf(0, o + 12);
+        const label = ne > o + 12 ? utf8.decode(d.subarray(o + 12, ne)) : undefined;
+        cues.push({ pad, at: ms / 1000, name: label });
+      }
+      o += len;
+    }
+    return cues.length ? cues : undefined;
+  } catch {
+    return undefined;
+  }
 }

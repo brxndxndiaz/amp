@@ -7,6 +7,8 @@ export interface FittedGrid extends Grid {
   confidence: number;
   /** True when the result should be checked in the grid editor. */
   unsure: boolean;
+  /** Set by hand in the grid editor: kept when the track is analysed again. */
+  edited?: boolean;
 }
 
 /** Bumped when analysis changes, so tracks analysed before are analysed again. */

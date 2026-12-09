@@ -11,8 +11,8 @@
  * pointer and treat pointercancel as a release, nothing is selectable.
  */
 import { analyse, toAnalysisPcm } from "./analysis/client";
-import { ANALYSIS_VERSION, type AnalysisResult } from "./analysis/types";
-import { Deck, SECONDS_PER_TURN, type Loop } from "./deck/engine";
+import { ANALYSIS_VERSION, type AnalysisResult, type FittedGrid } from "./analysis/types";
+import { Deck, SECONDS_PER_TURN, type Grid, type Loop } from "./deck/engine";
 import { Jog } from "./deck/jog";
 import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
 import type { Bind, Target } from "./midi/controllers";
@@ -21,7 +21,7 @@ import { downloadAnalysis, listCrate, newTrackId, removeTrack, streamAudio, uplo
 import { canPickFolders, canRememberFolders, folderAllowed, fromInput, naturally, pickFolder, scanFolder, type FoundFile } from "./library/folders";
 import { dropTrack, fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder, savedFolders, saveSession, savedSession, savedTracks, saveTrack, type SavedTrack } from "./library/store";
 import { forget as forgetKept, keep, kept } from "./library/keep";
-import { readTags, thumbnail } from "./library/tags";
+import { TAGS_VERSION, readTags, thumbnail } from "./library/tags";
 import { deleteAccount, googleSignIn, prepareGoogle, pullAnalysis, pullLibrary, pushAnalysis, pushLibrary, signIn, signOut, whoAmI, type Account, type LibraryDoc } from "./library/account";
 import type { PickedFile } from "./sources/dropbox";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
@@ -66,6 +66,8 @@ interface Track {
   /** Length from the file's header, before it's decoded. */
   tagDur?: number;
   tagged?: boolean;
+  /** TAGS_VERSION the tags were read with. */
+  tagsV?: number;
   /** Where it came from: "file", "folder", "drive:<id>", "dropbox:<link>". */
   ref?: string;
   /** Its audio is kept on this device (app/library/keep.ts). */
@@ -287,9 +289,20 @@ function head(ch: Ch): string {
     <div class="headtop"><span class="mono small deckname">DECK ${ch.toUpperCase()}<span class="who" data-who></span></span><span class="lamp mono small" data-lamp>○ OFF AIR</span></div>
     <div class="trackrow">
       <div class="trackinfo"><div class="title muted" data-title>no track loaded</div><div class="mono small muted" data-times>--:--  --:--</div></div>
-      <div class="bpmbox"><div class="bpm" data-bpm>---.-</div><div class="mono small muted"><span class="fg" data-key>--</span>  <span data-pitch>0.0%</span>  <button type="button" class="rangebtn" data-range title="tempo range">±8</button> <button type="button" class="mtbtn" data-mt aria-pressed="false" title="master tempo: change tempo without changing the key">MT</button></div></div>
+      <div class="bpmbox"><div class="bpm" data-bpm>---.-</div><div class="mono small muted"><span class="fg" data-key>--</span>  <span data-pitch>0.0%</span>  <button type="button" class="rangebtn" data-range title="tempo range">±8</button> <button type="button" class="mtbtn" data-mt aria-pressed="false" title="master tempo: change tempo without changing the key">MT</button> <button type="button" class="mtbtn gridbtn" data-gridedit aria-pressed="false" title="fix the beat grid">GRID</button></div></div>
     </div>
     <canvas class="overview" data-overview aria-label="deck ${ch.toUpperCase()} whole track; tap to move while paused"></canvas>
+    <div class="gridbar" data-gridbar hidden>
+      <button type="button" class="gb" data-g="left" title="move the grid earlier (hold)">◀ GRID</button>
+      <button type="button" class="gb" data-g="right" title="move the grid later (hold)">GRID ▶</button>
+      <button type="button" class="gb fg" data-g="one" title="the beat at the playhead is the 1 of a bar">SET 1 HERE</button>
+      <button type="button" class="gb" data-g="slower" title="BPM −0.01 (hold)">BPM −</button>
+      <button type="button" class="gb" data-g="faster" title="BPM +0.01 (hold)">BPM +</button>
+      <button type="button" class="gb" data-g="half">÷2</button>
+      <button type="button" class="gb" data-g="double">×2</button>
+      <button type="button" class="gb" data-g="reset" title="back to amp's analysis">RESET</button>
+      <span class="mono tiny muted gridhint">pause on a kick that starts a bar, then SET 1 HERE. the grid stays put around the playhead.</span>
+    </div>
   </div>`;
 }
 
@@ -440,6 +453,19 @@ function buildScreen(): void {
     press(inDeck(ch, "[data-sync]"), own(() => sync(ch)));
     press(inDeck(ch, "[data-vinyl]"), own(() => toggleVinyl(ch)));
     $$<HTMLElement>(`.head[data-ch="${ch}"] [data-mt]`).forEach((b) => press(b, own(() => toggleMasterTempo(ch))));
+    $$<HTMLElement>(`.head[data-ch="${ch}"] [data-gridedit]`).forEach((b) => press(b, () => { gridOpen[ch] = !gridOpen[ch]; refresh(); }));
+    $$<HTMLElement>(`.head[data-ch="${ch}"] [data-g]`).forEach((b) => {
+      const what = b.dataset.g as GridEdit;
+      // Nudges and BPM steps repeat while held.
+      let timer = 0;
+      const stop = () => { clearInterval(timer); timer = 0; };
+      b.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        editGrid(ch, what, e.shiftKey);
+        if (["left", "right", "slower", "faster"].includes(what)) { stop(); timer = window.setInterval(() => editGrid(ch, what, e.shiftKey), 70); }
+      });
+      b.addEventListener("pointerup", stop); b.addEventListener("pointerleave", stop); b.addEventListener("pointercancel", stop);
+    });
     // Tempo range ±8 → ±16 → WIDE ±50 → ±8 (it won't narrow past where the fader is).
     $$<HTMLElement>(`.head[data-ch="${ch}"] [data-range]`).forEach((b) => press(b, own(() => {
       const d = decks[ch], ranges = [8, 16, 50];
@@ -893,7 +919,7 @@ async function fillTags(): Promise<void> {
   tagging = true;
   try {
     for (;;) {
-      const batch = library.filter((t) => !t.tagged && (t.read || t.fetch)).slice(0, 4);
+      const batch = library.filter((t) => (!t.tagged || (t.tagsV ?? 1) < TAGS_VERSION) && (t.read || t.fetch) && !t.id.startsWith("c:")).slice(0, 4);
       if (!batch.length) break;
       await Promise.all(batch.map(async (t) => {
         t.tagged = true;
@@ -904,7 +930,18 @@ async function fillTags(): Promise<void> {
         if (tags.bpm) t.tagBpm = tags.bpm;
         if (tags.key) t.tagKey = tags.key;
         if (tags.duration) t.tagDur = tags.duration;
-        if (tags.cover) t.cover = await thumbnail(tags.cover);
+        if (tags.cover && !t.cover) t.cover = await thumbnail(tags.cover);
+        // Hot cues set in Serato come with the track, onto pads A–D (pads 1–4 there), unless
+        // you've set your own here. Serato's 5–8 have no pad on amp.
+        if (tags.hotCues && !(t.hot ?? []).some((h) => h !== null && h !== undefined)) {
+          const hot: (number | null)[] = [null, null, null, null];
+          for (const c of tags.hotCues) if (c.pad < 4) hot[c.pad] = c.at;
+          if (hot.some((h) => h !== null)) {
+            t.hot = hot;
+            for (const ch of ["a", "b"] as Ch[]) if ((loaded[ch] === t || (t.twin && loaded[ch] === t.twin)) && !decks[ch].hotCues.some((h) => h !== null)) { decks[ch].hotCues = [...hot]; decks[ch].onChange(); }
+          }
+        }
+        t.tagsV = TAGS_VERSION;
         remember(t);
       }));
       renderList();
@@ -920,7 +957,7 @@ function remember(t: Track): void {
   if (!t.key || t.id.startsWith("c:")) return;
   const rec: SavedTrack = {
     id: t.id, key: t.key, name: t.name, source: t.source, path: t.path, size: t.size, title: t.title, artist: t.artist, album: t.album,
-    cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, added: t.added ?? Date.now(),
+    cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, tagsV: t.tagsV, added: t.added ?? Date.now(),
   };
   void saveTrack(rec);
   t.updated = Date.now();
@@ -1064,6 +1101,74 @@ async function afterSignIn(credential: string | { accessToken: string }): Promis
   accountBadge();
   void accountChrome();
   void homeAccount();
+}
+
+// ---------- the beat grid, by hand ----------
+// When amp's analysis puts the grid or the "1" in the wrong place, fix it as in
+// rekordbox: move it, say where the 1 is, or change the BPM. Every change keeps the
+// beat nearest the playhead where it is, so you fix it by ear and by eye at one spot.
+type GridEdit = "left" | "right" | "one" | "slower" | "faster" | "half" | "double" | "reset";
+const gridOpen: Record<Ch, boolean> = { a: false, b: false };
+function editGrid(ch: Ch, what: GridEdit, fine = false): void {
+  const d = decks[ch], t = loaded[ch];
+  if (!d.grid || !t || listening() || !mine(ch)) return;
+  const src = t.twin && !t.read ? t.twin : t; // a room copy: the edit goes on your own track
+  const a = src.analysis ?? t.analysis;
+  if (what === "reset") {
+    const orig = (a?.grid as (FittedGrid & { original?: Grid }) | null)?.original;
+    if (!orig) return;
+    applyGrid(ch, { ...a!.grid!, ...orig, edited: false, original: undefined });
+    return;
+  }
+  const g = d.grid, period = 60 / g.bpm, pos = d.position();
+  const k = Math.round((pos - g.first) / period); // the beat at the playhead
+  let bpm = g.bpm, first = g.first, downbeat = g.downbeat;
+  const pivot = (newBpm: number, newK: number) => {
+    const p2 = 60 / newBpm, at = g.first + k * period; // keep the beat at the playhead where it is
+    bpm = newBpm;
+    first = at - newK * p2;
+    first -= Math.floor(first / p2) * p2;
+    // ...and the 1 of its bar where it was.
+    const barPos = (((k - g.downbeat) % 4) + 4) % 4;
+    const one = g.first + (k - barPos) * period;
+    downbeat = ((Math.round((one - first) / p2) % 4) + 4) % 4;
+  };
+  switch (what) {
+    case "left": first -= fine ? 0.001 : 0.004; break;
+    case "right": first += fine ? 0.001 : 0.004; break;
+    case "slower": pivot(Math.round((g.bpm - (fine ? 0.001 : 0.01)) * 1000) / 1000, k); break;
+    case "faster": pivot(Math.round((g.bpm + (fine ? 0.001 : 0.01)) * 1000) / 1000, k); break;
+    case "half": pivot(g.bpm / 2, Math.round(k / 2)); break;
+    case "double": pivot(g.bpm * 2, k * 2); break;
+    case "one": {
+      // A beat exactly at the playhead, and it is the 1.
+      first = pos - Math.floor(pos / period) * period;
+      const idx = Math.round((pos - first) / period);
+      downbeat = ((idx % 4) + 4) % 4;
+      break;
+    }
+  }
+  const p = 60 / bpm;
+  if (first < 0) { first += p; downbeat = (downbeat + 3) % 4; }
+  if (first >= p) { first -= p; downbeat = (downbeat + 1) % 4; }
+  const base = a?.grid ?? (g as FittedGrid);
+  applyGrid(ch, { ...base, bpm: Math.round(bpm * 1000) / 1000, first, downbeat, edited: true, unsure: false, original: (base as FittedGrid & { original?: Grid }).original ?? { bpm: g.bpm, first: g.first, downbeat: g.downbeat } });
+}
+function applyGrid(ch: Ch, grid: FittedGrid & { original?: Grid }): void {
+  const d = decks[ch], t = loaded[ch]!;
+  d.grid = grid;
+  d.onChange();
+  for (const x of [t, t.twin].filter(Boolean) as Track[]) {
+    if (!x.analysis) continue;
+    x.analysis = { ...x.analysis, grid };
+    if (x.key && !x.id.startsWith("c:")) {
+      void putAnalysis(x.key, x.analysis);
+      if (account.signedIn) void pushAnalysis(x.key, x.analysis);
+    }
+  }
+  overviews[ch] = null;
+  renderList();
+  refresh();
 }
 
 /** MASTER TEMPO for a deck; the choice is remembered for next time. */
@@ -1260,9 +1365,11 @@ async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
   renderList();
   try {
     const pcm = await toAnalysisPcm(buf);
+    const handMade = t.analysis?.grid?.edited ? t.analysis.grid : null;
     t.analysis = await analyse(pcm, (stage) => {
       if (stage === "grid" && t.status.startsWith("finding")) { t.status = "finding the key…"; renderList(); }
     });
+    if (handMade) t.analysis.grid = handMade; // your own grid wins over a new analysis
     if (t.status.startsWith("finding")) t.status = "";
     if (t.key) void putAnalysis(t.key, t.analysis);
     if (t.key && account.signedIn && !t.id.startsWith("c:")) void pushAnalysis(t.key, t.analysis);
@@ -2133,6 +2240,8 @@ function refresh(): void {
     keyEl.textContent = deckKey || "--";
     keyEl.style.color = keyColor(deckKey) ?? "";
     $$<HTMLElement>(`.head[data-ch="${ch}"] [data-mt]`).forEach((b) => { b.classList.toggle("on", d.masterTempo); b.setAttribute("aria-pressed", String(d.masterTempo)); });
+    $$<HTMLElement>(`.head[data-ch="${ch}"] [data-gridedit]`).forEach((b) => { b.classList.toggle("on", gridOpen[ch]); b.setAttribute("aria-pressed", String(gridOpen[ch])); });
+    $$<HTMLElement>(`.head[data-ch="${ch}"] [data-gridbar]`).forEach((bar) => { bar.hidden = !gridOpen[ch]; bar.classList.toggle("off", !d.grid || !mine(ch)); });
     $$<HTMLElement>(`.head[data-ch="${ch}"] [data-range]`).forEach((b) => { b.textContent = d.tempoRange === 50 ? "WIDE" : `±${d.tempoRange}`; b.classList.toggle("wide", d.tempoRange > 8); });
     inDeck(ch, "[data-pitch]").textContent = `${d.pitch > 0 ? "+" : ""}${d.pitch.toFixed(1)}%`;
     inDeck(ch, "[data-play]").classList.toggle("on", d.playing);

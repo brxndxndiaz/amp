@@ -97,6 +97,8 @@ export interface SavedTrack {
   /** Cue and hot cues, as a CDJ keeps them for a track. */
   cue?: number;
   hot?: (number | null)[];
+  /** TAGS_VERSION the file's tags were read with. */
+  tagsV?: number;
   added: number;
 }
 
