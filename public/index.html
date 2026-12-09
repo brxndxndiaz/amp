@@ -167,11 +167,11 @@ main[data-cur=b] .top{--deck:var(--b);--deckInk:#FFFFFF}
 .load.fg{background:var(--fg);color:var(--ink)}
 .empty{padding:12px 0}
 #browseNote:empty{display:none}
-.homeaccount{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-height:64px}
-.homeaccount p{margin:0}
-.gbutton{min-height:44px}
-/* Google's button is a light-scheme iframe: matching its scheme keeps its corners transparent on amp's dark page. */
-.gbutton iframe{color-scheme:light}
+.homeaccount{display:flex;flex-direction:column;gap:8px;width:100%}
+.homeaccount .btn{width:100%}
+.homesigned{margin:0;text-align:center}
+.gbtn{display:flex;align-items:center;justify-content:center;gap:10px}
+.gbtn svg{flex-shrink:0}
 .add.on{border-color:var(--fg)}
 .btn.danger{color:#ff6b6b;border-color:#5a2a2a}
 #accountBody{display:flex;flex-direction:column;gap:12px}

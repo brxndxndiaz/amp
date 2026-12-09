@@ -43,6 +43,19 @@ async function googleKeys(): Promise<JsonWebKey[]> {
 
 interface GoogleClaims { sub: string; aud: string; iss: string; exp: number; name?: string; picture?: string }
 
+/** An access token from amp's own "sign in with Google" button (Google's token client): checked with Google. */
+async function verifyAccessToken(token: string): Promise<GoogleClaims | null> {
+  const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`);
+  if (!info.ok) return null;
+  const t = (await info.json()) as { aud?: string; azp?: string; sub?: string; expires_in?: string; scope?: string };
+  if ((t.aud ?? t.azp) !== GOOGLE_CLIENT_ID || !(Number(t.expires_in) > 0) || !/^[0-9]{5,40}$/.test(t.sub ?? "")) return null;
+  if (!String(t.scope ?? "").split(" ").includes("openid")) return null;
+  const u = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${token}` } });
+  const p = u.ok ? ((await u.json()) as { sub?: string; name?: string; picture?: string }) : {};
+  if (p.sub && p.sub !== t.sub) return null;
+  return { sub: t.sub!, aud: GOOGLE_CLIENT_ID, iss: "accounts.google.com", exp: 0, name: p.name, picture: p.picture };
+}
+
 async function verifyGoogle(token: string): Promise<GoogleClaims | null> {
   const [h, p, s] = token.split(".");
   if (!h || !p || !s) return null;
@@ -102,12 +115,14 @@ export async function account(request: Request, env: AccountEnv, url: URL): Prom
   if (write && request.headers.get("x-amp") !== "1") return json({ error: "bad_request" }, 400);
 
   if (path === "/account/signin" && request.method === "POST") {
-    const body = (await request.json().catch(() => null)) as { credential?: string } | null;
+    const body = (await request.json().catch(() => null)) as { credential?: string; accessToken?: string } | null;
     const credential = String(body?.credential ?? "");
+    const accessToken = String(body?.accessToken ?? "");
     let claims: GoogleClaims | null = null;
     // Local development only: tests sign in as "dev:<digits>" (never in production, where ENVIRONMENT is "production").
     if (env.ENVIRONMENT === "development" && /^dev:[0-9]{5,20}$/.test(credential)) claims = { sub: credential.slice(4), aud: "", iss: "", exp: 0, name: "Test DJ" };
     else if (credential) claims = await verifyGoogle(credential).catch(() => null);
+    else if (accessToken) claims = await verifyAccessToken(accessToken).catch(() => null);
     if (!claims) return json({ error: "not_signed_in" }, 401);
     const profile = { name: String(claims.name ?? "").slice(0, 80), picture: String(claims.picture ?? "").slice(0, 300) };
     await env.ACCOUNTS.put(`users/${claims.sub}/profile.json`, JSON.stringify(profile));

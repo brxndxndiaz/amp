@@ -24,8 +24,8 @@ export async function whoAmI(): Promise<Account> {
   }
 }
 
-export async function signIn(credential: string): Promise<Account> {
-  const r = await send("/account/signin", "POST", JSON.stringify({ credential }));
+export async function signIn(credential: string | { accessToken: string }): Promise<Account> {
+  const r = await send("/account/signin", "POST", JSON.stringify(typeof credential === "string" ? { credential } : credential));
   if (!r.ok) throw new Error("Google sign-in didn't go through");
   return (await r.json()) as Account;
 }
@@ -81,11 +81,12 @@ export async function pullAnalysis(fileKey: string): Promise<AnalysisResult | nu
 
 // ---------- Sign in with Google ----------
 const CLIENT_ID = "42001868288-sjls339pv6i6skv47k3mbonqh57cqpch.apps.googleusercontent.com";
-type Gsi = { accounts: { id: { initialize(o: object): void; renderButton(el: HTMLElement, o: object): void; disableAutoSelect(): void } } };
+type TokenClient = { requestAccessToken(o?: object): void };
+type Gsi = { accounts: { oauth2: { initTokenClient(o: object): TokenClient } } };
 
 function gsi(): Promise<Gsi | null> {
   const w = window as unknown as { google?: Gsi };
-  if (w.google?.accounts?.id) return Promise.resolve(w.google);
+  if (w.google?.accounts?.oauth2) return Promise.resolve(w.google);
   return new Promise((resolve) => {
     let s = document.querySelector<HTMLScriptElement>('script[src^="https://accounts.google.com/gsi/client"]');
     if (!s) {
@@ -94,23 +95,35 @@ function gsi(): Promise<Gsi | null> {
       s.async = true;
       document.head.appendChild(s);
     }
-    const done = () => resolve(w.google?.accounts?.id ? w.google : null);
+    const done = () => resolve(w.google?.accounts?.oauth2 ? w.google : null);
     s.addEventListener("load", done, { once: true });
     s.addEventListener("error", () => resolve(null), { once: true });
     setTimeout(done, 8000);
   });
 }
 
-/** Google's own "Sign in with Google" button in `el`; `onCredential` gets the ID token. */
-export async function googleButton(el: HTMLElement, onCredential: (credential: string) => void): Promise<boolean> {
+let client: TokenClient | null = null;
+let waiting: ((token: string | null) => void) | null = null;
+
+/** Load Google's sign-in ahead, so a tap can open its window at once. */
+export async function prepareGoogle(): Promise<boolean> {
+  if (client) return true;
   const g = await gsi();
   if (!g) return false;
-  g.accounts.id.initialize({ client_id: CLIENT_ID, callback: (r: { credential?: string }) => r.credential && onCredential(r.credential), ux_mode: "popup", auto_select: false, itp_support: true });
-  el.innerHTML = "";
-  g.accounts.id.renderButton(el, { theme: "filled_black", size: "large", shape: "pill", text: "signin_with", logo_alignment: "left", width: Math.min(320, el.clientWidth || 320) });
+  client = g.accounts.oauth2.initTokenClient({
+    client_id: CLIENT_ID,
+    scope: "openid profile",
+    callback: (r: { access_token?: string; error?: string }) => { waiting?.(r.access_token ?? null); waiting = null; },
+    error_callback: () => { waiting?.(null); waiting = null; },
+  });
   return true;
 }
 
-export async function forgetGoogleChoice(): Promise<void> {
-  (await gsi())?.accounts.id.disableAutoSelect();
+/** Inside the tap: Google's sign-in window. Resolves with a token, or null if closed. */
+export function googleSignIn(): Promise<string | null> {
+  if (!client) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    waiting = resolve;
+    client!.requestAccessToken({ prompt: "" });
+  });
 }

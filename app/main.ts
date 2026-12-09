@@ -22,7 +22,7 @@ import { canPickFolders, canRememberFolders, folderAllowed, fromInput, naturally
 import { dropTrack, fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder, savedFolders, saveSession, savedSession, savedTracks, saveTrack, type SavedTrack } from "./library/store";
 import { forget as forgetKept, keep, kept } from "./library/keep";
 import { readTags, thumbnail } from "./library/tags";
-import { deleteAccount, forgetGoogleChoice, googleButton, pullAnalysis, pullLibrary, pushAnalysis, pushLibrary, signIn, signOut, whoAmI, type Account, type LibraryDoc } from "./library/account";
+import { deleteAccount, googleSignIn, prepareGoogle, pullAnalysis, pullLibrary, pushAnalysis, pushLibrary, signIn, signOut, whoAmI, type Account, type LibraryDoc } from "./library/account";
 import type { PickedFile } from "./sources/dropbox";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
 import { LISTEN_DELAY, RoomSession, type TrackRef } from "./room/session";
@@ -936,7 +936,22 @@ async function syncAccount(): Promise<void> {
   void pushNow();
 }
 
-async function afterSignIn(credential: string): Promise<void> {
+/** amp's own sign-in button: Google's window opens inside the tap. */
+const G_ICON = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2c-2 1.5-4.5 2.4-7.2 2.4-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
+function signInButton(el: HTMLElement): void {
+  el.innerHTML = `<button type="button" class="btn ghost gbtn">${G_ICON}<span>sign in with Google</span></button>`;
+  void prepareGoogle();
+  el.querySelector("button")!.addEventListener("click", async (e) => {
+    const b = e.currentTarget as HTMLButtonElement;
+    const token = await googleSignIn();
+    if (!token) return;
+    b.disabled = true;
+    b.querySelector("span")!.textContent = "signing in…";
+    await afterSignIn({ accessToken: token });
+  });
+}
+
+async function afterSignIn(credential: string | { accessToken: string }): Promise<void> {
   try {
     account = await signIn(credential);
     await syncAccount();
@@ -971,7 +986,7 @@ async function accountChrome(): Promise<void> {
       <p class="muted small">your library (${n} track${n === 1 ? "" : "s"}), covers, cue points and analyses are in your account, on every device you sign in on. audio stays where it is: tracks from Google Drive play on any device once you tap Drive there; tracks from a device play on that device, or on another once you add the same file there.</p>
       <button type="button" class="btn ghost" id="signOut">sign out</button>
       <button type="button" class="btn ghost danger" id="deleteAccount">delete my account and its library</button>`;
-    $("#signOut").addEventListener("click", async () => { await signOut(); await forgetGoogleChoice(); account = { signedIn: false }; accountBadge(); void accountChrome(); });
+    $("#signOut").addEventListener("click", async () => { await signOut(); account = { signedIn: false }; accountBadge(); void accountChrome(); });
     $("#deleteAccount").addEventListener("click", async (e) => {
       const b = e.currentTarget as HTMLButtonElement;
       if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "tap again: this deletes your account's library for good (tracks on this device stay)"; return; }
@@ -979,9 +994,9 @@ async function accountChrome(): Promise<void> {
     });
   } else {
     body.innerHTML = `<p>sign in to keep your library on every device: tracks, covers, cue points and analyses.</p>
-      <div class="gbutton" id="gsiSheet"></div>
+      <div id="gsiSheet"></div>
       <p class="muted small">amp only keeps your Google account id, name and picture, and your library's details. see <a href="/privacy" target="_blank" rel="noopener">privacy</a>.</p>`;
-    if (!(await googleButton($("#gsiSheet"), (c) => void afterSignIn(c)))) $("#gsiSheet").textContent = "Google sign-in couldn't load here.";
+    signInButton($("#gsiSheet"));
   }
 }
 
@@ -989,9 +1004,8 @@ async function homeAccount(): Promise<void> {
   const el = document.querySelector<HTMLElement>("#homeAccount");
   if (!el) return;
   account = await whoAmI();
-  if (account.signedIn) { el.innerHTML = `<p class="muted small">signed in as ${escapeHtml(account.name || "you")}: your library is in your account.</p>`; return; }
-  el.innerHTML = `<p class="muted small">sign in to keep your library on every device</p><div class="gbutton" id="gsiHome"></div>`;
-  await googleButton($("#gsiHome"), (c) => void afterSignIn(c));
+  if (account.signedIn) { el.innerHTML = `<p class="muted small homesigned">signed in as ${escapeHtml(account.name || "you")} · your library is on every device</p>`; return; }
+  signInButton(el);
 }
 
 /** At start: your library as you left it, with the audio kept on this device. */
