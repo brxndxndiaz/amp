@@ -64,21 +64,25 @@ function packAnalysis(a: AnalysisResult): string {
   });
 }
 
-export async function uploadTrack(
+/** The track's analysis (small): sent first when it's ready, so the other phones don't redo it. */
+export async function uploadAnalysis(keys: RoomKeys, id: string, analysis: AnalysisResult): Promise<void> {
+  const path = `/crate/${keys.id}/${id}/analysis`;
+  const body = new Blob([packAnalysis(analysis)], { type: "application/json" });
+  await put(path, body, { ...(await signed(keys, "PUT", path, body.size, "")), "content-type": "application/json" });
+}
+
+export async function uploadAudio(
   keys: RoomKeys,
   id: string,
   audio: Blob,
   meta: { name: string; by: string; dur: number; bpm: number; key: string },
-  analysis: AnalysisResult,
   onProgress: (f: number) => void
 ): Promise<void> {
   if (audio.size > TRACK_MAX) throw new Error("too big: 20 MB per track");
-  const base = `/crate/${keys.id}/${id}`;
-  const analysisBody = new Blob([packAnalysis(analysis)], { type: "application/json" });
-  await put(`${base}/analysis`, analysisBody, { ...(await signed(keys, "PUT", `${base}/analysis`, analysisBody.size, "")), "content-type": "application/json" });
+  const path = `/crate/${keys.id}/${id}/audio`;
   const m = encodeURIComponent(JSON.stringify(meta));
   const type = /^audio\//.test(audio.type) ? audio.type : "application/octet-stream";
-  await put(`${base}/audio`, audio, { ...(await signed(keys, "PUT", `${base}/audio`, audio.size, m)), "content-type": type }, onProgress);
+  await put(path, audio, { ...(await signed(keys, "PUT", path, audio.size, m)), "content-type": type }, onProgress);
 }
 
 export async function removeTrack(keys: RoomKeys, id: string): Promise<void> {
@@ -87,10 +91,20 @@ export async function removeTrack(keys: RoomKeys, id: string): Promise<void> {
   if (!response.ok) throw new Error(`remove failed (${response.status})`);
 }
 
-export async function downloadAudio(room: string, id: string): Promise<ArrayBuffer> {
-  const response = await fetch(`/crate/${room}/${id}/audio`);
-  if (!response.ok) throw new Error(`track ${response.status}`);
-  return response.arrayBuffer();
+/**
+ * A crate track's audio. The DJ who loaded it may still be sending it (a deck
+ * starts at once and the file goes up behind it), so a missing file is asked
+ * for again each second, for up to two minutes.
+ */
+export async function downloadAudio(room: string, id: string, waiting?: () => void): Promise<ArrayBuffer> {
+  const until = Date.now() + 120_000;
+  for (;;) {
+    const response = await fetch(`/crate/${room}/${id}/audio`);
+    if (response.ok) return response.arrayBuffer();
+    if (response.status !== 404 || Date.now() > until) throw new Error(`track ${response.status}`);
+    waiting?.();
+    await new Promise((r) => setTimeout(r, 1000));
+  }
 }
 
 export async function downloadAnalysis(room: string, id: string): Promise<AnalysisResult | null> {

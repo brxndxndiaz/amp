@@ -33,7 +33,13 @@ export const FRAMES_PER_SECOND = 75;
 export class Deck {
   readonly out: GainNode;
   buf: AudioBuffer | null = null;
-  private rev: AudioBuffer | null = null;
+  /** The buffer backwards, for scratching back: built after the track is in, a slice at a time. */
+  private revBuf: AudioBuffer | null = null;
+  private revJob = 0;
+  /** The track's real length: a deck can start on the first part of a track while the rest decodes. */
+  private fullDuration = 0;
+  /** Playing ran past the decoded part: carries on when the rest arrives. */
+  private stalled = false;
   grid: Grid | null = null;
 
   private src: AudioBufferSourceNode | null = null;
@@ -72,7 +78,7 @@ export class Deck {
   }
 
   get duration(): number {
-    return this.buf?.duration ?? 0;
+    return this.buf ? Math.max(this.fullDuration, this.buf.duration) : 0;
   }
 
   /** How fast the deck is moving right now, in seconds of track per second (0 held, negative backwards). */
@@ -131,10 +137,17 @@ export class Deck {
     return this.grid ? 60 / this.grid.bpm : 0;
   }
 
-  load(buffer: AudioBuffer, grid: Grid | null): void {
+  /**
+   * Put a track on the deck. `fullDuration` is its real length when `buffer` is
+   * only its first part (decoding the whole file takes seconds): the deck plays
+   * the part, and `complete()` swaps in the whole track without a jump.
+   */
+  load(buffer: AudioBuffer, grid: Grid | null, fullDuration = buffer.duration): void {
     this.stopSource();
     this.buf = buffer;
-    this.rev = reversed(this.ctx, buffer);
+    this.fullDuration = fullDuration;
+    this.stalled = false;
+    this.buildReversed();
     this.grid = grid;
     this.playing = false;
     this.previewing = false;
@@ -143,6 +156,54 @@ export class Deck {
     this.cue = grid ? grid.first : 0;
     this.anchor(this.cue, 0);
     this.onChange();
+  }
+
+  /** Is only the first part of the track decoded yet? */
+  get partial(): boolean {
+    return !!this.buf && this.buf.duration < this.fullDuration - 0.05;
+  }
+
+  /** The whole track has decoded: swap it in where the deck is, as it is. */
+  complete(buffer: AudioBuffer): void {
+    if (!this.buf || buffer.duration + 0.05 < this.buf.duration) return;
+    const pos = this.position();
+    const wasStalled = this.stalled;
+    this.buf = buffer;
+    this.fullDuration = buffer.duration;
+    this.stalled = false;
+    this.buildReversed();
+    if (wasStalled) this.run(pos, this.playing ? this.rate : 0);
+    else if (this.src && this.speed !== 0) this.run(pos, this.speed);
+    this.onChange();
+  }
+
+  /** Reverse the buffer in slices between frames, so loading never stalls the page. */
+  private buildReversed(): void {
+    const buf = this.buf;
+    const job = ++this.revJob;
+    this.revBuf = null;
+    if (!buf) return;
+    const out = this.ctx.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate);
+    const n = buf.length, STEP = 1 << 19;
+    let done = 0;
+    const step = () => {
+      if (job !== this.revJob) return;
+      const end = Math.min(n, done + STEP);
+      for (let c = 0; c < buf.numberOfChannels; c++) {
+        const src = buf.getChannelData(c), dst = out.getChannelData(c);
+        for (let i = done; i < end; i++) dst[i] = src[n - 1 - i];
+      }
+      done = end;
+      if (done < n) setTimeout(step, 0);
+      else this.revBuf = out;
+    };
+    setTimeout(step, 0);
+  }
+
+  /** The reversed buffer, built now if a scratch needs it before the slices finished. */
+  private get rev(): AudioBuffer | null {
+    if (!this.revBuf && this.buf) { this.revJob++; this.revBuf = reversed(this.ctx, this.buf); }
+    return this.revBuf;
   }
 
   setGrid(grid: Grid | null): void {
@@ -173,6 +234,21 @@ export class Deck {
   /** Where the deck is as heard now: what a room publishes and follows. */
   heardPosition(): number {
     return this.positionAt(this.heardTime());
+  }
+
+  /**
+   * The motion the deck is in now, given as a position at the heard time: what a
+   * room publishes. Just after a jump or a speed change, what is heard is still the
+   * motion before it (heardPosition), but the other phones must follow the motion
+   * that is coming; extrapolating the old one would send them back to it.
+   */
+  motionPosition(): number {
+    let pos = this.anchorPos + (this.heardTime() - this.anchorAt) * this.speed;
+    if (this.loop && this.speed > 0 && pos >= this.loop.end) {
+      const len = this.loop.end - this.loop.start;
+      pos = this.loop.start + ((pos - this.loop.start) % len);
+    }
+    return Math.max(0, Math.min(this.duration, pos));
   }
 
   /** How far scheduling runs ahead of hearing, in seconds of audio time. */
@@ -405,6 +481,13 @@ export class Deck {
     this.anchor(pos, speed);
     if (!this.buf || speed === 0) return;
     const backwards = speed < 0;
+    this.stalled = false;
+    if (!backwards && this.partial && pos >= this.buf.duration - 0.001) {
+      // Past the decoded part: hold here until the rest arrives (complete()).
+      this.stalled = true;
+      this.anchor(pos, 0);
+      return;
+    }
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = backwards ? this.rev : this.buf;
@@ -415,14 +498,21 @@ export class Deck {
     src.connect(g).connect(this.out);
     let offset = pos;
     if (backwards) {
-      offset = this.duration - pos;
+      offset = this.buf.duration - pos;
     } else if (this.loop && pos < this.loop.end) {
       src.loopStart = this.loop.start;
       src.loopEnd = this.loop.end;
       src.loop = true;
     }
-    src.start(now, Math.max(0, Math.min(this.duration - 0.001, offset)));
+    const decoded = this.buf.duration;
+    src.start(now, Math.max(0, Math.min(decoded - 0.001, offset)));
     src.onended = () => {
+      if (this.src === src && !src.loop && !backwards && this.partial) {
+        this.stalled = true;
+        this.anchor(Math.min(this.duration, this.position()), 0);
+        this.src = null;
+        return;
+      }
       if (this.src === src && !src.loop) {
         this.playing = false;
         this.anchor(backwards ? 0 : this.duration, 0);

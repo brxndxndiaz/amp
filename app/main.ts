@@ -17,7 +17,7 @@ import { Jog } from "./deck/jog";
 import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
 import type { Bind, Target } from "./midi/controllers";
 import { Mixer, type Ch, type ChannelState } from "./mix/mixer";
-import { downloadAnalysis, downloadAudio, listCrate, newTrackId, removeTrack, uploadTrack, TRACK_MAX, type CrateTrack } from "./room/crate";
+import { downloadAnalysis, downloadAudio, listCrate, newTrackId, removeTrack, uploadAnalysis, uploadAudio, TRACK_MAX, type CrateTrack } from "./room/crate";
 import { canPickFolders, canRememberFolders, folderAllowed, fromInput, naturally, pickFolder, scanFolder, type FoundFile } from "./library/folders";
 import { fileKey, forgetFolder, getAnalysis, putAnalysis, saveFolder, savedFolders } from "./library/store";
 import { ROOM_ID, fromSecret, newRoom, type RoomKeys } from "./room/keys";
@@ -143,7 +143,17 @@ async function start(deferRoom = false): Promise<void> {
   buildScreen();
   if (Midi.supported()) { midi = new Midi(midiHost); midiChrome(); void midi.autoConnect(); }
   if (!roomKeys || roomKeys.secret) void restoreFolders(); // listeners have no library
-  (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, loaded, serverNow, get cur() { return cur; }, get session() { return session; }, get midi() { return midi; }, jogs, send: (name: string) => { const t = library.find((x) => x.read && x.name === name); return t ? sendToRoom(t).then((c) => c?.id ?? null) : Promise.resolve(null); } };
+  (window as unknown as { __amp: unknown }).__amp = { decks, mixer, library, ctx, sync, phaseMs, loaded, serverNow, get cur() { return cur; }, get session() { return session; }, get midi() { return midi; }, jogs, send: async (name: string) => {
+    // Tests: send one of your tracks to the room and wait until it's in the crate.
+    const t = library.find((x) => x.read && x.name === name);
+    const c = t ? roomCopy(t) : null;
+    if (!c || !roomKeys) return null;
+    for (let i = 0; i < 600; i++) {
+      if ((await listCrate(roomKeys.id)).some((x) => "c:" + x.id === c.id)) return c.id;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return null;
+  } };
   requestAnimationFrame(frame);
   if (roomKeys && !deferRoom) await joinRoom(false);
 }
@@ -786,34 +796,64 @@ async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
   refresh();
 }
 
-const fetching = new Map<string, Promise<AudioBuffer>>();
+// ---------- audio for a deck ----------
+/**
+ * A deck starts on the first 45 s of a track, which decode in a fraction of a
+ * second; the whole track decodes behind it and is swapped in where the deck is
+ * (Deck.complete). Decoding a whole 7-minute MP3 takes seconds, more on a phone.
+ * Formats that can't start from their first bytes (WAV, most M4A) decode whole.
+ */
+interface DeckAudio { first: AudioBuffer; full: Promise<AudioBuffer> }
+const HEAD_SECONDS = 45;
 
-/** Make a track playable: decode one of yours, or download a crate track and its analysis. */
-function ensureBuffer(t: Track): Promise<AudioBuffer> {
-  if (t.buffer) return Promise.resolve(t.buffer);
-  const running = fetching.get(t.id);
+async function decodeFast(blob: Blob, duration: number): Promise<DeckAudio> {
+  const whole = () => blob.arrayBuffer().then((b) => ctx.decodeAudioData(b));
+  const headBytes = duration > HEAD_SECONDS * 1.5 ? Math.ceil((blob.size * HEAD_SECONDS) / duration) : 0;
+  if (headBytes >= 256 * 1024 && headBytes < blob.size * 0.8) {
+    try {
+      const first = await ctx.decodeAudioData(await blob.slice(0, headBytes).arrayBuffer());
+      if (first.duration > 8) return { first, full: whole() };
+    } catch { /* can't start from its first part: decode it whole */ }
+  }
+  const all = await whole();
+  return { first: all, full: Promise.resolve(all) };
+}
+
+const decoding = new Map<Track, Promise<DeckAudio>>();
+
+/** Audio for a deck: one of your tracks is read from this device, a room track is downloaded (waiting for it if it's still on its way). */
+function audioFor(t: Track): Promise<DeckAudio> {
+  if (t.buffer) return Promise.resolve({ first: t.buffer, full: Promise.resolve(t.buffer) });
+  const running = decoding.get(t);
   if (running) return running;
-  const job = (async () => {
-    if (t.read) {
-      t.buffer = await decode(t);
-      if (!t.analysis && !t.status) void analyseTrack(t, t.buffer);
-      return t.buffer;
-    }
-    if (t.id.startsWith("c:") && roomKeys) {
-      const id = t.id.slice(2);
+  const job = (async (): Promise<DeckAudio> => {
+    let blob: Blob;
+    if (t.read) blob = await t.read();
+    else if (t.id.startsWith("c:") && roomKeys) {
+      const id = t.id.slice(2), room = roomKeys.id;
       t.status = "downloading…";
       renderList();
-      const [bytes, analysis] = await Promise.all([downloadAudio(roomKeys.id, id), downloadAnalysis(roomKeys.id, id)]);
-      t.buffer = await ctx.decodeAudioData(bytes);
+      const [bytes, analysis] = await Promise.all([
+        downloadAudio(room, id, () => { t.status = "waiting for the DJ to send it…"; renderList(); }),
+        t.analysis ? Promise.resolve(null) : downloadAnalysis(room, id),
+      ]);
+      if (analysis) t.analysis = analysis;
       t.status = "";
-      if (analysis) { t.analysis = analysis; renderList(); }
-      else void analyseTrack(t, t.buffer);
-      return t.buffer;
-    }
-    throw new Error("this track isn't on this phone");
+      renderList();
+      blob = new Blob([bytes]);
+    } else throw new Error("this track isn't on this phone");
+    const audio = await decodeFast(blob, durationOf(t));
+    void audio.full.then(async (buf) => {
+      if (onDeck(t)) t.buffer = buf;
+      if (!t.analysis && t.id.startsWith("c:") && roomKeys) t.analysis = await downloadAnalysis(roomKeys.id, t.id.slice(2)); // sent after the audio
+      if (t.analysis) gridChanged(t);
+      else if (!t.status) void analyseTrack(t, buf);
+    }).catch(() => {});
+    return audio;
   })();
-  fetching.set(t.id, job);
-  job.catch(() => { t.status = "couldn't get this track"; renderList(); }).finally(() => fetching.delete(t.id));
+  decoding.set(t, job);
+  job.catch(() => { t.status = "couldn't get this track"; renderList(); setTimeout(() => { if (t.status === "couldn't get this track") { t.status = ""; renderList(); } }, 4000); })
+    .finally(() => decoding.delete(t));
   return job;
 }
 
@@ -821,45 +861,51 @@ function ensureBuffer(t: Track): Promise<AudioBuffer> {
 function flash(t: Track, note: string): void {
   t.status = note;
   renderList();
-  setTimeout(() => { if (t.status === note) { t.status = ""; renderList(); } }, 4000);
+  setTimeout(() => { if (t.status === note) { t.status = ""; renderList(); } }, 5000);
 }
 
-const sending = new Map<Track, Promise<Track | null>>();
-/** In a room: put one of your tracks in the crate (once), so the partner and the listeners can play it. */
-function sendToRoom(t: Track): Promise<Track | null> {
-  if (t.twin) return Promise.resolve(t.twin);
-  const running = sending.get(t);
-  if (running) return running;
-  const job = (async (): Promise<Track | null> => {
-    if (!roomKeys || session?.role !== "dj" || !t.read) return null;
-    if ((t.size ?? 0) > TRACK_MAX) { flash(t, "too big for a room: 20 MB per track"); return null; }
-    try {
-      if (!t.analysis) await analyseTrack(t, t.buffer ?? (t.buffer = await decode(t)));
-      if (!t.analysis) return null;
-      const blob = await t.read();
-      const id = newTrackId();
-      t.status = "sending to the room…";
-      renderList();
-      await uploadTrack(roomKeys, id, blob, {
-        name: t.name, by: session.home, dur: Math.round(durationOf(t)),
-        bpm: t.analysis.grid ? Math.round(t.analysis.grid.bpm * 100) / 100 : 0, key: t.analysis.key.code,
-      }, t.analysis, (f) => { t.status = `sending to the room… ${Math.round(f * 100)}%`; renderList(); });
-      const c: Track = { id: "c:" + id, name: t.name, source: "in the room", buffer: t.buffer, analysis: t.analysis, status: "", mine: true };
-      library.push(c);
-      t.twin = c;
-      t.status = "";
-      session.bumpCrate();
-      void refreshCrate();
-      renderList();
-      return c;
-    } catch (e) {
-      flash(t, (e as Error).message || "couldn't send this track");
-      return null;
+/**
+ * In a room: the room's copy of one of your tracks. The deck plays it at once
+ * from your device; the file goes up to the crate behind it, and the other phones
+ * pick it up as soon as it's there (downloadAudio waits for it).
+ */
+function roomCopy(t: Track): Track | null {
+  if (t.twin) return t.twin;
+  if (!roomKeys || session?.role !== "dj" || !t.read) return null;
+  if ((t.size ?? 0) > TRACK_MAX) { flash(t, "too big for a room: 20 MB per track"); return null; }
+  const id = newTrackId();
+  const c: Track = { id: "c:" + id, name: t.name, source: "in the room", buffer: null, analysis: t.analysis, status: "", mine: true };
+  library.push(c);
+  t.twin = c;
+  void sendUp(t, c, id);
+  return c;
+}
+
+async function sendUp(t: Track, c: Track, id: string): Promise<void> {
+  const keys = roomKeys!, s = session!;
+  try {
+    // The analysis first when it's ready (small), so the other phones don't redo it.
+    if (t.analysis) await uploadAnalysis(keys, id, t.analysis);
+    const blob = await t.read!();
+    t.status = "sending to the room…";
+    renderList();
+    await uploadAudio(keys, id, blob, {
+      name: t.name, by: s.home, dur: Math.round(durationOf(t)),
+      bpm: t.analysis?.grid ? Math.round(t.analysis.grid.bpm * 100) / 100 : 0, key: t.analysis?.key.code ?? "",
+    }, (f) => { t.status = `sending to the room… ${Math.round(f * 100)}%`; renderList(); });
+    t.status = "";
+    s.bumpCrate();
+    void refreshCrate();
+    renderList();
+    if (!c.analysis) {
+      // Loaded before its analysis finished: send that when it's done.
+      for (let i = 0; i < 180 && !t.analysis; i++) await new Promise((r) => setTimeout(r, 1000));
+      if (t.analysis) { c.analysis = t.analysis; await uploadAnalysis(keys, id, t.analysis); }
     }
-  })();
-  sending.set(t, job);
-  void job.finally(() => sending.delete(t));
-  return job;
+  } catch (e) {
+    if (t.twin === c) t.twin = undefined;
+    flash(t, `couldn't send it to the room (${(e as Error).message}): your partner and listeners can't hear it`);
+  }
 }
 
 /** The room's crate, merged into the library: new tracks appear, removed ones go (unless on a deck). */
@@ -887,26 +933,36 @@ async function loadTrack(t: Track, ch: Ch): Promise<void> {
   if (decks[ch].playing || !mine(ch)) return; // never on a deck that's playing, never on the partner's
   let use = t;
   if (session) {
-    if (t.read) { const c = await sendToRoom(t); if (!c) return; use = c; }
+    if (t.read) { const c = roomCopy(t); if (!c) return; use = c; }
     else if (!t.id.startsWith("c:")) return;
   }
-  let buf: AudioBuffer;
-  try { buf = await ensureBuffer(use); } catch { return; }
-  if (decks[ch].playing || !mine(ch)) return; // it may have changed while the track downloaded
-  setDeckTrack(ch, use, buf);
+  const src = sourceOf(use);
+  let audio: DeckAudio;
+  try { audio = await audioFor(src); } catch { return; }
+  if (decks[ch].playing || !mine(ch)) return; // it may have changed while the track was read
+  setDeckTrack(ch, use, audio);
   if (layout === "phone") { tab = "DECK"; showTab(); }
   else refresh(); // wider screens stay in BROWSE: the waveforms above show it landed
 }
 
+/** The room's copy of one of your tracks plays from your own file. */
+const sourceOf = (t: Track) => (t.mine ? library.find((x) => x.twin === t) ?? t : t);
+
 /** Put a track on a deck; the track it replaces lets go of its audio unless the other deck has it. */
-function setDeckTrack(ch: Ch, t: Track, buf: AudioBuffer): void {
+function setDeckTrack(ch: Ch, t: Track, audio: DeckAudio): void {
+  const src = sourceOf(t);
   const old = loaded[ch];
   loaded[ch] = t;
   overviews[ch] = null;
-  decks[ch].load(buf, t.analysis?.grid ?? null);
+  decks[ch].load(audio.first, (t.analysis ?? src.analysis)?.grid ?? null, Math.max(audio.first.duration, durationOf(src)));
+  void audio.full.then((buf) => {
+    if (loaded[ch] === t) decks[ch].complete(buf);
+    if (onDeck(src)) src.buffer = buf;
+    refresh();
+  }).catch(() => {});
   if (old && old !== t && !onDeck(old)) {
     old.buffer = null;
-    for (const x of library) if (x.twin === old) x.buffer = null;
+    sourceOf(old).buffer = onDeck(sourceOf(old)) ? sourceOf(old).buffer : null;
   }
   renderList();
 }
@@ -920,7 +976,7 @@ async function loadRemote(ch: Ch, ref: TrackRef): Promise<boolean> {
   }
   if (!t) return false;
   try {
-    setDeckTrack(ch, t, await ensureBuffer(t));
+    setDeckTrack(ch, t, await audioFor(sourceOf(t)));
     return true;
   } catch {
     return false;
