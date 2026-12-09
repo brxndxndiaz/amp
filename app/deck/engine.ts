@@ -334,6 +334,11 @@ export class Deck {
     this.onChange();
   }
 
+  clearHotCue(i: number): void {
+    this.hotCues[i] = null;
+    this.onChange();
+  }
+
   /** Move to `pos` and carry on as before (playing or not): sync uses this. */
   jump(pos: number): void {
     if (!this.buf) return;

@@ -12,7 +12,7 @@
  */
 import { analyse, toAnalysisPcm } from "./analysis/client";
 import type { AnalysisResult } from "./analysis/types";
-import { Deck, type Loop } from "./deck/engine";
+import { Deck, SECONDS_PER_TURN, type Loop } from "./deck/engine";
 import { Jog } from "./deck/jog";
 import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
 import type { Bind, Target } from "./midi/controllers";
@@ -176,6 +176,8 @@ async function start(deferRoom = false): Promise<void> {
   mixer.output.connect(ctx.destination); // the headphone mix (claude/amp.md, "Headphones")
   decks.a.onChange = decks.b.onChange = refresh;
   jogs = { a: new Jog(() => decks.a), b: new Jog(() => decks.b) };
+  setInterval(() => void fillAnalyses(), 3000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) void fillAnalyses(); });
   buildScreen();
   if (Midi.supported()) { midi = new Midi(midiHost); midiChrome(); void midi.autoConnect(); }
   if (!roomKeys || roomKeys.secret) {
@@ -330,6 +332,7 @@ function buildScreen(): void {
   <div class="top">
     <div class="brand"><span class="logo"><span data-lampmark>${lampSvg("lampmark", "amp: the lamp shows which deck is on air")}</span><span>amp</span></span><button type="button" class="roomchip mono" id="roomChip" hidden></button></div>
     <button type="button" class="roomchip mono" id="midiChip" hidden>CONTROLLER</button>
+    <button type="button" class="roomchip mono" id="keysChip" aria-label="keyboard shortcuts" title="keyboard shortcuts (?)">KEYS</button>
     <div class="deckswitch" role="group" aria-label="which deck the controls drive">
       <button type="button" class="ds a on" data-deck="a">A</button><button type="button" class="ds b" data-deck="b">B</button>
     </div>
@@ -401,6 +404,12 @@ function buildScreen(): void {
       <div id="accountBody"></div>
     </div>
   </div>
+  <div class="sheet" id="keysSheet" hidden role="dialog" aria-label="keyboard shortcuts">
+    <div class="sheetcard keyscard">
+      <div class="row"><span class="logo">keyboard</span><button type="button" class="mini" id="keysClose" aria-label="close">✕</button></div>
+      ${KEYS_SHEET}
+    </div>
+  </div>
   <div class="sheet" id="midiSheet" hidden role="dialog" aria-label="controller">
     <div class="sheetcard midicard">
       <div class="row"><span class="logo">controller</span><button type="button" class="mini" id="midiClose" aria-label="close">✕</button></div>
@@ -412,6 +421,8 @@ function buildScreen(): void {
 </main>`;
 
   $$("[data-tab]").forEach((b) => press(b, () => { tab = b.dataset.tab as typeof tab; showTab(); }));
+  wireZoom();
+  wireKeys();
   $$("[data-deck]").forEach((b) => press(b, () => selectDeck(b.dataset.deck as Ch)));
   for (const ch of ["a", "b"] as Ch[]) {
     const d = () => decks[ch];
@@ -560,6 +571,48 @@ function showTab(): void {
 }
 
 // ---------- pointer helpers ----------
+/** The zoomed waveform's lanes, top to bottom: phone has the deck you drive on top, wider screens A over B, like rekordbox. */
+function zoomLanes(): [Ch, number][] {
+  return layout === "phone" ? [[cur, 0.56], [other(cur), 0.44]] : [["a", 0.5], ["b", 0.5]];
+}
+
+/**
+ * The zoomed waveform is touchable, as in rekordbox and on a CDJ's screen: a
+ * finger on a lane grabs that deck's track. Paused, the track follows the
+ * finger (frame search). Playing, dragging nudges it ahead or back, through the
+ * deck's own jog, so it acts exactly like the wheel. Tapping a lane selects that deck.
+ */
+function wireZoom(): void {
+  const c = $<HTMLCanvasElement>("#zoom");
+  let ch: Ch | null = null, lastX = 0, lastT = 0;
+  c.addEventListener("pointerdown", (e) => {
+    const r = c.getBoundingClientRect();
+    let y = (e.clientY - r.top) / r.height, pick: Ch | null = null;
+    for (const [lc, w] of zoomLanes()) { if (y < w) { pick = lc; break; } y -= w; }
+    if (!pick || !mine(pick)) return;
+    if (cur !== pick) selectDeck(pick);
+    if (!jogs[pick].down(true)) return;
+    e.preventDefault();
+    capture(c, e);
+    ch = pick; lastX = e.clientX; lastT = performance.now();
+  });
+  c.addEventListener("pointermove", (e) => {
+    if (!ch) return;
+    const d = decks[ch], lead = decks[zoomLanes()[0][0]];
+    const now = performance.now(), dt = Math.max(0.004, (now - lastT) / 1000);
+    const beat = lead.grid ? 60 / lead.grid.bpm : 0.5;
+    // Seconds of this deck's track across the whole width, as drawZoom lays it out.
+    const span = ((8 * beat) / Math.max(0.5, lead.rate)) * d.rate;
+    const seconds = (-(e.clientX - lastX) / c.getBoundingClientRect().width) * span;
+    lastX = e.clientX; lastT = now;
+    jogs[ch].move(seconds / SECONDS_PER_TURN, dt);
+  });
+  const release = () => { if (ch) { jogs[ch].up(); ch = null; } };
+  c.addEventListener("pointerup", release);
+  c.addEventListener("pointercancel", release);
+  c.addEventListener("lostpointercapture", release);
+}
+
 function capture(el: HTMLElement, e: PointerEvent): void {
   try { el.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
 }
@@ -1064,24 +1117,42 @@ async function decode(t: Track): Promise<AudioBuffer> {
 }
 
 let filling = false;
-/** Analyse every track that has no analysis yet, one at a time; one seen before comes from the device's memory. */
+/** Tracks being analysed right now, whoever started it (the background queue, or loading onto a deck). */
+const analysing = new Set<Track>();
+/** Tries per track, so a crash is retried once and a file that can never be read isn't retried forever. */
+const tries = new WeakMap<Track, number>();
+/** Waiting for analysis: shown as such in the list. */
+const queued = (t: Track) => !!t.read && !t.analysis && (tries.get(t) ?? 0) < 2 && !t.status.startsWith("this file");
+
+/**
+ * Analyse every track that has no analysis yet, one at a time, whatever screen is
+ * showing; one seen before comes from the device's memory or the account. One
+ * track going wrong never stops the rest, and the queue picks itself up again
+ * (every few seconds, and when amp comes back to the front) if anything ever does.
+ */
 async function fillAnalyses(): Promise<void> {
-  if (filling) return;
+  if (filling || !decks) return;
   filling = true;
   try {
     for (;;) {
-      const t = library.find((x) => x.read && !x.analysis && !x.status && !x.tried);
+      const t = library.find((x) => queued(x) && !analysing.has(x) && !/^(sending|reading|downloading|waiting|removing)/.test(x.status));
       if (!t) break;
-      t.tried = true;
-      const cached = t.key ? (await getAnalysis(t.key)) ?? (account.signedIn ? await pullAnalysis(t.key) : null) : null;
-      if (cached && t.key) void putAnalysis(t.key, cached);
-      if (cached) { t.analysis = cached; gridChanged(t); renderList(); continue; }
+      tries.set(t, (tries.get(t) ?? 0) + 1);
       try {
-        const buf = t.buffer ?? await decode(t);
+        const cached = t.key ? (await getAnalysis(t.key).catch(() => null)) ?? (account.signedIn ? await pullAnalysis(t.key) : null) : null;
+        if (cached && t.key) void putAnalysis(t.key, cached).catch(() => {});
+        if (cached) { t.analysis = cached; gridChanged(t); renderList(); continue; }
+        let buf: AudioBuffer;
+        try {
+          buf = t.buffer ?? await decode(t);
+        } catch {
+          if ((tries.get(t) ?? 0) >= 2) { t.status = "this file can't be played"; renderList(); }
+          continue;
+        }
         if (onDeck(t)) t.buffer = buf;
         await analyseTrack(t, buf);
       } catch {
-        t.status = "this file can't be played";
+        // whatever it was, the next track goes on
       }
       renderList();
     }
@@ -1103,19 +1174,24 @@ function gridChanged(t: Track): void {
 
 /** BPM, beat grid, key and waveform for a track, kept on the device for next time. */
 async function analyseTrack(t: Track, buf: AudioBuffer): Promise<void> {
+  if (t.analysis || analysing.has(t)) return;
+  analysing.add(t);
   t.status = "finding the BPM and beat grid…";
   renderList();
   try {
     const pcm = await toAnalysisPcm(buf);
     t.analysis = await analyse(pcm, (stage) => {
-      if (stage === "grid") { t.status = "finding the key…"; renderList(); }
+      if (stage === "grid" && t.status.startsWith("finding")) { t.status = "finding the key…"; renderList(); }
     });
-    t.status = "";
+    if (t.status.startsWith("finding")) t.status = "";
     if (t.key) void putAnalysis(t.key, t.analysis);
     if (t.key && account.signedIn && !t.id.startsWith("c:")) void pushAnalysis(t.key, t.analysis);
     gridChanged(t);
-  } catch (e) {
-    t.status = "analysis failed: " + (e as Error).message;
+  } catch {
+    // Retried once by the queue; after that the row says so.
+    if (t.status.startsWith("finding")) t.status = (tries.get(t) ?? 0) >= 2 ? "couldn't find the BPM and key" : "";
+  } finally {
+    analysing.delete(t);
   }
   renderList();
   refresh();
@@ -1435,18 +1511,23 @@ function renderList(): void {
     const dur = durationOf(t);
     const where = t.crate ? `played by ${t.crate.by ? "DJ " + t.crate.by.toUpperCase() : "a DJ"}` : artist || t.path || t.source;
     const sub = t.status ? `<span class="status">${escapeHtml(t.status)}</span>` : escapeHtml(where) + (a?.grid?.unsure ? ' <span class="status">· check grid</span>' : "");
-    const nums = `${bpm ? bpm.toFixed(2) : "--"} · ${key || "--"} · ${dur ? clock(dur) : "--:--"}`;
+    // Whole BPMs as whole numbers, others to one decimal; nothing yet is a quiet dash, not a placeholder in full white.
+    const bpmText = bpm ? (Math.abs(bpm - Math.round(bpm)) < 0.05 ? String(Math.round(bpm)) : bpm.toFixed(1)) : "";
+    const none = queued(t) ? `<span class="none pending" title="being analysed">···</span>` : `<span class="none">–</span>`;
+    const nums = `${bpmText || "–"} · ${key || "–"} · ${dur ? clock(dur) : "–"}`;
     const on = (["a", "b"] as Ch[]).filter((ch) => loaded[ch] === t || (t.twin && loaded[ch] === t.twin));
-    const tag = on.map((ch) => `<span class="mono small ${ch}">ON ${ch.toUpperCase()}</span>`).join(" ");
     const busy = /^(sending|reading|downloading|waiting|removing|too big|couldn't|this file|not kept)/.test(t.status);
-    const actions = busy ? "" : targets.filter((ch) => !on.includes(ch)).map((ch) =>
-      `<button type="button" class="load ${ch}" data-load="${t.id}" data-to="${ch}" ${decks[ch].playing ? "disabled" : ""}>LOAD ${ch.toUpperCase()}</button>`).join("");
+    // Every row has the same slots in the same places: one per deck, then remove. A slot that has nothing to do stays empty.
+    const actions = targets.map((ch) => on.includes(ch)
+      ? `<span class="slot ondeck ${ch}">ON ${ch.toUpperCase()}</span>`
+      : busy ? `<span class="slot"></span>`
+      : `<button type="button" class="slot load ${ch}" data-load="${t.id}" data-to="${ch}" ${decks[ch].playing ? "disabled" : ""}>LOAD ${ch.toUpperCase()}</button>`).join("");
     const remove = !on.length && !t.status.startsWith("sending") && (t.crate || !t.id.startsWith("c:"))
-      ? `<button type="button" class="mini" data-remove="${t.id}" aria-label="${t.crate ? "remove from the room" : "remove from amp"}">✕</button>` : "";
+      ? `<button type="button" class="mini rm" data-remove="${t.id}" aria-label="${t.crate ? "remove from the room" : "remove from amp"}">✕</button>` : `<span class="rm"></span>`;
     const cover = t.cover ? `<div class="cover" style="background-image:url('${t.cover}')"></div>` : `<div class="cover">${NOTE_ICON}</div>`;
-    return `<div class="item">${cover}<div class="meta"><div class="name">${escapeHtml(title)}</div><div class="sub small muted">${sub}<span class="inline mono"> · ${nums}</span></div></div>`
-      + `<span class="num mono">${bpm ? bpm.toFixed(2) : "--"}</span><span class="num mono key">${escapeHtml(key || "--")}</span><span class="num mono">${dur ? clock(dur) : "--:--"}</span>`
-      + `<div class="acts">${tag}${actions}${remove}</div></div>`;
+    return `<div class="item" data-id="${t.id}">${cover}<div class="meta"><div class="name">${escapeHtml(title)}</div><div class="sub small muted">${sub}<span class="inline mono"> · ${nums}</span></div></div>`
+      + `<span class="num mono">${bpmText || none}</span><span class="num mono key">${key ? escapeHtml(key) : none}</span><span class="num mono">${dur ? clock(dur) : none}</span>`
+      + `<div class="acts">${actions}${remove}</div></div>`;
   };
   const folders = reopen.map((f) => `<div class="item folder"><div class="meta"><div class="name">${FOLDER_ICON} ${escapeHtml(f.name)}</div><div class="mono small muted">your folder from last time</div></div><button type="button" class="load fg" data-reopen="${escapeHtml(f.name)}">OPEN</button><button type="button" class="mini" data-forget="${escapeHtml(f.name)}" aria-label="forget this folder">✕</button></div>`).join("");
   const head = (s: string) => `<div class="listhead mono tiny muted">${s}</div>`;
@@ -1459,6 +1540,7 @@ function renderList(): void {
   if (html === lastList) return;
   lastList = html;
   list.innerHTML = html;
+  markPicked();
 }
 
 // ---------- room chrome ----------
@@ -1555,6 +1637,139 @@ function roomChrome(): void {
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+// ---------- the computer keyboard ----------
+/**
+ * Two hands, two decks, as on Mixxx's keyboard map: the left hand plays A, the
+ * right hand plays B, mirrored. Everything goes through midiHost, so a key does
+ * exactly what the screen and a controller do, with the same room rules.
+ * Keys are read by position (e.code), so they sit in the same place on AZERTY or QWERTZ.
+ */
+const DECK_KEYS: Record<Ch, Record<string, string>> = {
+  a: { cue: "KeyD", play: "KeyF", sync: "KeyS", back: "KeyE", fwd: "KeyR", down: "KeyQ", up: "KeyW", loop: "KeyV", pfl: "KeyC", h0: "Digit1", h1: "Digit2", h2: "Digit3", h3: "Digit4" },
+  b: { cue: "KeyK", play: "KeyJ", sync: "KeyL", back: "KeyU", fwd: "KeyI", down: "KeyO", up: "KeyP", loop: "KeyM", pfl: "Comma", h0: "Digit7", h1: "Digit8", h2: "Digit9", h3: "Digit0" },
+};
+const cap = (code: string) => code === "Comma" ? "," : code.replace(/^(Key|Digit)/, "");
+const KEYS_SHEET = (() => {
+  const row = (what: string, a: string, b: string) => `<tr><td>${what}</td><td><kbd>${a}</kbd></td><td><kbd>${b}</kbd></td></tr>`;
+  const k = (ch: Ch, n: string) => cap(DECK_KEYS[ch][n]);
+  const hot = (ch: Ch) => [0, 1, 2, 3].map((i) => k(ch, "h" + i)).join("</kbd> <kbd>");
+  const one = (what: string, keys: string) => `<tr><td>${what}</td><td colspan="2">${keys}</td></tr>`;
+  return `<table class="keys mono small"><thead><tr><th></th><th class="a">DECK A</th><th class="b">DECK B</th></tr></thead><tbody>
+    ${row("play / pause", k("a", "play"), k("b", "play"))}${row("cue (hold to preview)", k("a", "cue"), k("b", "cue"))}${row("sync", k("a", "sync"), k("b", "sync"))}
+    ${row("hot cues 1–4", hot("a"), hot("b"))}${row("nudge back · ahead (hold)", k("a", "back") + "</kbd> <kbd>" + k("a", "fwd"), k("b", "back") + "</kbd> <kbd>" + k("b", "fwd"))}
+    ${row("tempo − · + (⇧ ×10)", k("a", "down") + "</kbd> <kbd>" + k("a", "up"), k("b", "down") + "</kbd> <kbd>" + k("b", "up"))}
+    ${row("4-beat loop", k("a", "loop"), k("b", "loop"))}${row("headphones cue", k("a", "pfl"), k("b", "pfl"))}
+    ${one("crossfader ← · → · centre", "<kbd>G</kbd> <kbd>H</kbd> · <kbd>⇧G</kbd> <kbd>⇧H</kbd> all the way · <kbd>B</kbd> centre")}
+    ${one("tracks: move · load on A · B", "<kbd>↑</kbd> <kbd>↓</kbd> · <kbd>⇧←</kbd> <kbd>⇧→</kbd> · <kbd>↵</kbd> the selected deck")}
+    ${one("search · leave it", "<kbd>/</kbd> · <kbd>esc</kbd>")}${one("next screen", "<kbd>tab</kbd>")}${one("this sheet", "<kbd>?</kbd>")}
+  </tbody></table><p class="muted small">⇧ with a hot cue key clears it. keys follow where they sit, so they work the same on any keyboard layout.</p>`;
+})();
+
+/** The track picked with the arrow keys in BROWSE. */
+let picked = "";
+function markPicked(): void {
+  $$("#list .item[data-id]").forEach((r) => r.classList.toggle("picked", r.dataset.id === picked));
+}
+function movePick(step: number): void {
+  const rows = $$("#list .item[data-id]");
+  if (!rows.length) return;
+  const i = rows.findIndex((r) => r.dataset.id === picked);
+  const next = rows[Math.max(0, Math.min(rows.length - 1, i < 0 ? 0 : i + step))];
+  picked = next.dataset.id!;
+  markPicked();
+  next.scrollIntoView({ block: "nearest" });
+}
+function loadPicked(ch: Ch): void {
+  const t = library.find((x) => x.id === picked);
+  if (!t || listening() || !mine(ch) || decks[ch].playing) { if (t && decks[ch].playing) flash(t, `deck ${ch.toUpperCase()} is playing`); return; }
+  void loadTrack(t, ch);
+}
+
+function wireKeys(): void {
+  const held = new Set<string>();
+  const nudge = (ch: Ch, dir: number, big: boolean) => {
+    const d = decks[ch];
+    if (!d.buf || listening() || !mine(ch)) return;
+    if (d.playing) d.setBend(dir * (big ? 0.08 : 0.03)); // held: a little faster or slower, like pushing the platter
+    else d.frameSearch(dir * (big ? 30 : 3));
+  };
+  const sheet = (open: boolean) => { $("#keysSheet").hidden = !open; };
+  $("#keysChip").addEventListener("click", () => sheet(true));
+  $("#keysClose").addEventListener("click", () => sheet(false));
+  $("#keysSheet").addEventListener("click", (e) => { if (e.target === $("#keysSheet")) sheet(false); });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || !decks) return;
+    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    if (typing) {
+      // In the search box: arrows and enter still pick and load; esc leaves it.
+      if (e.key === "Escape") { (e.target as HTMLElement).blur(); e.preventDefault(); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") { movePick(e.key === "ArrowDown" ? 1 : -1); e.preventDefault(); }
+      else if (e.key === "Enter" && picked) { loadPicked(cur); e.preventDefault(); }
+      return;
+    }
+    if (e.key === "?") { sheet($("#keysSheet").hidden); e.preventDefault(); return; }
+    if (e.key === "Escape") { sheet(false); $("#accountSheet").hidden = true; return; }
+    if (!$("#keysSheet").hidden || !$("#accountSheet").hidden || !$("#sheet").hidden) return;
+    if (!$("main.deck") || $("main.deck").offsetParent === null) return;
+
+    // Screens and the track list.
+    if (e.key === "Tab") {
+      const tabs = $$<HTMLElement>(".tabs .tab").filter((t) => t.offsetParent !== null);
+      const i = tabs.findIndex((t) => t.dataset.tab === tab);
+      const next = tabs[(i + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length];
+      if (next) { tab = next.dataset.tab as typeof tab; showTab(); }
+      e.preventDefault(); return;
+    }
+    if (e.key === "/") { if (tab !== "BROWSE") { tab = "BROWSE"; showTab(); } $<HTMLInputElement>("#search").focus(); e.preventDefault(); return; }
+    if (tab === "BROWSE" || layout === "booth") {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { if (tab !== "BROWSE") { tab = "BROWSE"; showTab(); } movePick(e.key === "ArrowDown" ? 1 : -1); e.preventDefault(); return; }
+      if (e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { loadPicked(e.key === "ArrowLeft" ? "a" : "b"); e.preventDefault(); return; }
+      if (e.key === "Enter" && picked) { loadPicked(cur); e.preventDefault(); return; }
+    }
+
+    // The mixer.
+    const xf = (v: number) => midiHost.set("xfader", undefined, Math.max(-1, Math.min(1, v)));
+    if (e.code === "KeyG") { xf(e.shiftKey ? -1 : mixer.xfader - 0.1); e.preventDefault(); return; }
+    if (e.code === "KeyH") { xf(e.shiftKey ? 1 : mixer.xfader + 0.1); e.preventDefault(); return; }
+    if (e.code === "KeyB") { xf(0); e.preventDefault(); return; }
+
+    // The decks.
+    for (const ch of ["a", "b"] as Ch[]) {
+      const k = DECK_KEYS[ch];
+      const what = Object.keys(k).find((n) => k[n] === e.code);
+      if (!what) continue;
+      e.preventDefault();
+      if (what === "back" || what === "fwd") { held.add(e.code); nudge(ch, what === "fwd" ? 1 : -1, e.shiftKey); return; }
+      if (e.repeat && what !== "down" && what !== "up") return; // a held key doesn't keep toggling
+      if (cur !== ch && !listening()) selectDeck(ch);
+      if (what === "play" || what === "cue" || what === "sync") midiHost.press(ch, what, true);
+      else if (what === "pfl") midiHost.press(ch, "pfl", true);
+      else if (what === "loop") midiHost.loop(ch, 4);
+      else if (what === "down" || what === "up") {
+        const step = (e.shiftKey ? 1 : 0.1) * (what === "up" ? 1 : -1);
+        midiHost.set("tempo", ch, Math.round((decks[ch].pitch + step) * 100) / 100);
+      } else if (what.startsWith("h")) {
+        const i = Number(what.slice(1));
+        if (e.shiftKey) { if (mine(ch) && !listening()) decks[ch].clearHotCue(i); }
+        else midiHost.hot(ch, i);
+      }
+      refresh();
+      return;
+    }
+  });
+  document.addEventListener("keyup", (e) => {
+    if (!decks) return;
+    for (const ch of ["a", "b"] as Ch[]) {
+      const k = DECK_KEYS[ch];
+      if (e.code === k.cue) midiHost.press(ch, "cue", false);
+      if ((e.code === k.back || e.code === k.fwd) && held.delete(e.code)) decks[ch].setBend(0);
+    }
+  });
+  // A key let go while the window was away still lets go.
+  window.addEventListener("blur", () => { for (const ch of ["a", "b"] as Ch[]) { decks[ch].setBend(0); decks[ch].cueUp(); } held.clear(); });
 }
 
 // ---------- DJ controllers (app/midi) ----------
@@ -1819,7 +2034,7 @@ function frame(): void {
         status: (loaded[ch]?.status ?? "").toUpperCase(), weight,
       });
       // Phone: the deck you drive on top. Wider: A over B, like rekordbox.
-      drawZoom(zoom, layout === "phone" ? [lane(cur, 0.56), lane(other(cur), 0.44)] : [lane("a", 0.5), lane("b", 0.5)]);
+      drawZoom(zoom, zoomLanes().map(([ch, w]) => lane(ch, w)));
       drawPhase();
     }
     const mix = $("#mixView");

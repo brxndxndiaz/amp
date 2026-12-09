@@ -104,13 +104,26 @@ body:has(main.deck) .legal{display:none}
 .loopbtn{height:36px;border-radius:10px;border:1px solid var(--line);background:transparent;font-family:'JetBrains Mono',monospace;font-size:12px}
 .loopbtn.on{background:var(--fg);color:var(--ink);border-color:var(--fg);font-weight:700}
 .list{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
-.item{display:grid;grid-template-columns:44px minmax(0,1fr) 64px 44px 52px var(--acts,250px);align-items:center;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line)}
+.item{display:grid;grid-template-columns:44px minmax(0,1fr) 64px 44px 52px var(--acts,216px);align-items:center;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line)}
 .item.folder{grid-template-columns:minmax(0,1fr) auto auto}
-.cols{display:grid;grid-template-columns:44px minmax(0,1fr) 64px 44px 52px var(--acts,250px);gap:12px;padding:0 2px 4px;letter-spacing:.06em;border-bottom:1px solid var(--line)}
+.cols{display:grid;grid-template-columns:44px minmax(0,1fr) 64px 44px 52px var(--acts,216px);gap:12px;padding:0 2px 4px;letter-spacing:.06em;border-bottom:1px solid var(--line)}
 .cover{width:44px;height:44px;border-radius:6px;background:#202027 center/cover no-repeat;display:flex;align-items:center;justify-content:center;color:var(--muted)}
 .num{text-align:right;font-size:13px;font-variant-numeric:tabular-nums}
 .key{color:var(--fg)}
-.acts{display:flex;align-items:center;gap:6px;justify-content:flex-end}
+.acts{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.num .none{color:var(--muted);opacity:.6}
+.num .pending{animation:pend 1.2s ease-in-out infinite}
+@keyframes pend{50%{opacity:.2}}
+/* track rows: fixed slots, so LOAD A, LOAD B and remove line up down the whole list */
+.slot{width:76px;height:40px;flex:none;padding:0;display:flex;align-items:center;justify-content:center;border-radius:10px;font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:700;letter-spacing:.02em}
+.rm{width:40px;height:40px;flex:none}
+.slot.load.a{background:color-mix(in srgb,var(--a) 14%,transparent);color:var(--a);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--a) 45%,transparent)}
+.slot.load.b{background:color-mix(in srgb,var(--b) 16%,transparent);color:#8fa6ff;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--b) 55%,transparent)}
+.slot.load.a:active{background:var(--a);color:var(--ink)}
+.slot.load.b:active{background:var(--b);color:#fff}
+.slot.load:disabled{opacity:.3}
+.slot.ondeck.a{background:var(--a);color:var(--ink)}
+.slot.ondeck.b{background:var(--b);color:#fff}
 .cols>span{align-self:end}
 .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sub .inline{display:none}
@@ -179,7 +192,6 @@ main[data-cur=b] .top{--deck:var(--b);--deckInk:#FFFFFF}
 #accountBody a{color:var(--fg)}
 .brand .logo{cursor:pointer}
 .load.b{background:var(--b);color:#fff}
-.load+.load{margin-left:6px}
 .knobs{display:flex;flex-direction:column;align-items:center;gap:8px}
 
 /* phone: one deck at a time, tabs */
@@ -355,6 +367,15 @@ main[data-layout=phone] .headtop .lamp{display:none}
 .sheetcard{width:100%;max-width:520px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:16px;display:flex;flex-direction:column;gap:12px}
 .linkrow{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:14px;padding:10px}
 .linkrow[hidden]{display:none}
+.item.picked{background:color-mix(in srgb,var(--fg) 7%,transparent);box-shadow:inset 3px 0 0 var(--fg)}
+.keyscard{max-width:640px;max-height:calc(100dvh - 32px);overflow:auto}
+.keys{width:100%;border-collapse:collapse}
+.keys th{text-align:left;font-weight:700;padding:0 0 6px}.keys th.a{color:var(--a)}.keys th.b{color:#8fa6ff}
+.keys td{padding:6px 8px 6px 0;border-top:1px solid var(--line);vertical-align:middle}
+.keys td:first-child{color:var(--muted)}
+kbd{display:inline-block;min-width:22px;padding:2px 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;text-align:center;font:inherit;color:var(--fg)}
+main[data-layout=phone] #keysChip{display:none}
+@media (hover:none),(pointer:coarse){#keysChip{display:none}}
 .midicard{max-height:calc(100dvh - 32px);overflow:auto;overscroll-behavior:contain}
 .mididevices{display:flex;flex-direction:column;gap:8px}
 .mididev{border:1px solid var(--line);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:8px}

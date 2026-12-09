@@ -69,7 +69,7 @@ function drawLane(g: CanvasRenderingContext2D, lane: Lane, x0: number, y0: numbe
   g.beginPath(); g.rect(x0, y0, w, h); g.clip();
   const tagY = top ? y0 + h - 5 * dpr : y0 + h - 5 * dpr;
   if (!deck.buf) {
-    label(g, top ? "BROWSE TO LOAD A TRACK" : `${lane.label} · EMPTY`, w / 2, y0 + h / 2, dpr, COLORS.muted, "center");
+    label(g, top ? "BROWSE TO LOAD A TRACK" : `${lane.label} · EMPTY`, w / 4, y0 + h / 2, dpr, COLORS.muted, "center");
     g.restore();
     return;
   }
