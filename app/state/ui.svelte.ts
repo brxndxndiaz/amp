@@ -51,6 +51,12 @@ export class Ui {
   jumpScale = $state<Record<Ch, number>>({ a: 1, b: 1 });
   /** The deck whose pad mode menu is open. */
   padMenu = $state<Ch | null>(null);
+  /** The waveform's zoom (beats across, both decks) and colours, kept on this device. */
+  wave = $state<{ beats: number; style: "3band" | "rgb" | "mono" }>(loadWave());
+  setWave(change: Partial<{ beats: number; style: "3band" | "rgb" | "mono" }>): void {
+    this.wave = { ...this.wave, ...change };
+    try { localStorage.setItem("amp.wave", JSON.stringify(this.wave)); } catch { /* storage off */ }
+  }
   /** Which eight of the sixteen hot cues the pads show: 0 (A–H) or 1 (I–P). */
   hotPage = $state<Record<Ch, 0 | 1>>({ a: 0, b: 0 });
   /** EDIT on a deck's hot cue pads: a set pad opens its colour and name instead of jumping. */
@@ -101,4 +107,12 @@ export class Ui {
     const i = tabs.indexOf(this.tab);
     this.tab = tabs[(i + (back ? tabs.length - 1 : 1)) % tabs.length];
   }
+}
+
+function loadWave(): { beats: number; style: "3band" | "rgb" | "mono" } {
+  try {
+    const v = JSON.parse(localStorage.getItem("amp.wave") ?? "null");
+    if (v && [4, 8, 16, 32].includes(v.beats) && ["3band", "rgb", "mono"].includes(v.style)) return v;
+  } catch { /* none yet */ }
+  return { beats: 8, style: "3band" };
 }

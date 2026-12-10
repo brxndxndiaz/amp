@@ -668,3 +668,10 @@ main[data-layout=phone] .views{max-width:none}
 main[data-layout=phone] .trackmenu{margin-left:0}
 main[data-layout=phone] .tmrow>.tiny:first-child{width:auto;flex-basis:100%}
 main[data-layout=phone] .tmrow{flex-wrap:wrap}
+
+/* the waveform's zoom and colours, over its top right corner */
+.waveopts{position:absolute;top:2px;right:4px;z-index:3;display:flex;align-items:center;gap:2px;font-size:10px;color:var(--muted)}
+.waveopts .wo{height:20px;min-width:20px;padding:0 5px;border:1px solid var(--line);border-radius:6px;background:rgba(10,10,12,.7);color:var(--muted);font:inherit;font-weight:700;letter-spacing:.04em}
+.waveopts .wo:disabled{opacity:.35}
+.waveopts .wobeats{padding:0 4px;letter-spacing:.06em}
+.waveopts [data-wavestyle]{margin-right:4px}

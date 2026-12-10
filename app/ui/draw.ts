@@ -21,7 +21,15 @@ export function fitCanvas(c: HTMLCanvasElement): { w: number; h: number; dpr: nu
   return { w, h, dpr, g: c.getContext("2d")! };
 }
 
-const BEATS_ACROSS = 8;
+/** Zoom: beats across the screen, the same for both decks (Mixxx's synchronised zoom). */
+export const WAVE_ZOOMS = [4, 8, 16, 32] as const;
+/**
+ * How the waveform is coloured: 3-BAND (each deck's colours, lows to highs, rekordbox's
+ * 3-band), RGB (lows red, mids green, highs blue, mixed per column, as Mixxx and
+ * rekordbox's RGB), MONO (one colour, the loudest band's height).
+ */
+export type WaveStyle = "3band" | "rgb" | "mono";
+export interface WaveView { beats: number; style: WaveStyle }
 
 export interface Palette { low: string; mid: string; high: string; accent: string; dim: string; dimHi: string }
 export const PALETTES: Record<"a" | "b", Palette> = {
@@ -44,7 +52,7 @@ export interface Lane {
  * playhead and one time scale (set by the top lane's tempo), so two decks in
  * step have their kicks on the same vertical line.
  */
-export function drawZoom(c: HTMLCanvasElement, lanes: Lane[]): void {
+export function drawZoom(c: HTMLCanvasElement, lanes: Lane[], view: WaveView = { beats: 8, style: "3band" }): void {
   const { w, h, dpr, g } = fitCanvas(c);
   g.fillStyle = COLORS.bg;
   g.fillRect(0, 0, w, h);
@@ -53,21 +61,20 @@ export function drawZoom(c: HTMLCanvasElement, lanes: Lane[]): void {
   const beat = lead.grid ? 60 / lead.grid.bpm : 0.5;
   // Seconds of real time across the screen: 8 beats at the lead deck's tempo. The tempo
   // fader's speed, not the jog's nudge: nudging one deck must not stretch the other's waveform.
-  const realSpan = (BEATS_ACROSS * beat) / Math.max(0.5, lead.tempoRate);
+  const realSpan = (view.beats * beat) / Math.max(0.5, lead.tempoRate);
   let y = 0;
   lanes.forEach((lane, i) => {
     const lh = Math.round(h * lane.weight);
-    drawLane(g, lane, 0, y, w, lh, mid, realSpan, dpr, i === 0);
+    drawLane(g, lane, 0, y, w, lh, mid, realSpan, dpr, i === 0, view.style);
     if (i > 0) line(g, 0, y, w, y, COLORS.line, 1 * dpr);
     y += lh;
   });
   g.fillStyle = COLORS.head;
   g.beginPath(); g.moveTo(mid - 6 * dpr, 0); g.lineTo(mid + 6 * dpr, 0); g.lineTo(mid, 7 * dpr); g.fill();
   line(g, mid, 0, mid, h, COLORS.head, 2 * dpr);
-  label(g, `${BEATS_ACROSS} BEATS`, w - 6 * dpr, 11 * dpr, dpr, COLORS.muted, "right");
 }
 
-function drawLane(g: CanvasRenderingContext2D, lane: Lane, x0: number, y0: number, w: number, h: number, mid: number, realSpan: number, dpr: number, top: boolean): void {
+function drawLane(g: CanvasRenderingContext2D, lane: Lane, x0: number, y0: number, w: number, h: number, mid: number, realSpan: number, dpr: number, top: boolean, style: WaveStyle = "3band"): void {
   const { deck, analysis: a, palette } = lane;
   g.save();
   g.beginPath(); g.rect(x0, y0, w, h); g.clip();
@@ -106,9 +113,15 @@ function drawLane(g: CanvasRenderingContext2D, lane: Lane, x0: number, y0: numbe
         if (md[i] > m) m = md[i];
         if (high[i] > hh) hh = high[i];
       }
-      bar(g, x, cy, (l / 255) * amp, palette.low);
-      bar(g, x, cy, (m / 255) * amp * 0.8, palette.mid);
-      bar(g, x, cy, (hh / 255) * amp * 0.45, palette.high);
+      if (style === "rgb") {
+        const top = Math.max(l, m, hh);
+        if (top) bar(g, x, cy, (top / 255) * amp, `rgb(${Math.round((l / top) * 255)},${Math.round((m / top) * 255)},${Math.round((hh / top) * 255)})`);
+      } else if (style === "mono") bar(g, x, cy, (Math.max(l, m * 0.8, hh * 0.45) / 255) * amp, palette.mid);
+      else {
+        bar(g, x, cy, (l / 255) * amp, palette.low);
+        bar(g, x, cy, (m / 255) * amp * 0.8, palette.mid);
+        bar(g, x, cy, (hh / 255) * amp * 0.45, palette.high);
+      }
     }
   } else {
     label(g, lane.status || "ANALYSING…", w / 2, cy, dpr, COLORS.muted, "center");

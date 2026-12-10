@@ -13,7 +13,7 @@
   import { SECONDS_PER_TURN } from "../../deck/engine";
   import { capture } from "../actions";
   import { onFrame, dpr, shown } from "../frame";
-  import { PALETTES, drawZoom } from "../../ui/draw";
+  import { PALETTES, WAVE_ZOOMS, drawZoom } from "../../ui/draw";
   import type { ChatLine } from "../../room/session";
   import type { Ch } from "../../mix/mixer";
 
@@ -43,11 +43,31 @@
     const now = performance.now(), dt = Math.max(0.004, (now - lastT) / 1000);
     const beat = lead.grid ? 60 / lead.grid.bpm : 0.5;
     // Seconds of this deck's track across the whole width, as drawZoom lays it out.
-    const span = ((8 * beat) / Math.max(0.5, lead.tempoRate)) * d.tempoRate;
+    const span = ((ui.wave.beats * beat) / Math.max(0.5, lead.tempoRate)) * d.tempoRate;
     const seconds = (-(e.clientX - lastX) / zoom!.getBoundingClientRect().width) * span;
     lastX = e.clientX; lastT = now;
     bay.jogs[grabbed].move(seconds / SECONDS_PER_TURN, dt);
   }
+  /** The wheel over the waveform zooms (both decks). */
+  function wheel(e: WheelEvent): void {
+    if (Math.abs(e.deltaY) < 4) return;
+    e.preventDefault();
+    stepZoom(e.deltaY > 0 ? 1 : -1);
+  }
+  function stepZoom(dir: number): void {
+    const i = WAVE_ZOOMS.indexOf(ui.wave.beats as (typeof WAVE_ZOOMS)[number]);
+    const j = Math.max(0, Math.min(WAVE_ZOOMS.length - 1, (i < 0 ? 1 : i) + dir));
+    ui.setWave({ beats: WAVE_ZOOMS[j] });
+  }
+  const STYLES = [["3band", "3-BAND"], ["rgb", "RGB"], ["mono", "MONO"]] as const;
+  // Not passive, so the page doesn't scroll while zooming.
+  $effect(() => {
+    const c = zoom;
+    if (!c) return;
+    c.addEventListener("wheel", wheel, { passive: false });
+    return () => c.removeEventListener("wheel", wheel);
+  });
+
   function release(): void {
     if (grabbed) { bay.jogs[grabbed].up(); grabbed = null; }
   }
@@ -90,7 +110,7 @@
         status: (t?.status ?? "").toUpperCase(), weight,
       };
     };
-    drawZoom(zoom, lanes().map(([ch, w]) => lane(ch, w)));
+    drawZoom(zoom, lanes().map(([ch, w]) => lane(ch, w)), ui.wave);
     if (phase && phaseText) drawPhase(phase, phaseText);
   }));
 
@@ -153,6 +173,12 @@
     <input id="djSayInput" maxlength="240" placeholder="say something to the room · ↵ send · esc close" aria-label="chat message" bind:this={sayInput} bind:value={say}
       onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeSay(); } }} onblur={() => { if (!say) ui.djSay = false; }}>
   </form>
-  <canvas id="zoom" class="zoom" aria-label="both decks, zoomed to 8 beats" bind:this={zoom} onpointerdown={down} onpointermove={move} onpointerup={release} onpointercancel={release} onlostpointercapture={release}></canvas>
+  <div class="waveopts mono" role="group" aria-label="waveform">
+    <button type="button" class="wo" data-wavestyle aria-label="waveform colours: {STYLES.find((s) => s[0] === ui.wave.style)?.[1]}, tap for the next" onclick={() => { const i = STYLES.findIndex((s) => s[0] === ui.wave.style); ui.setWave({ style: STYLES[(i + 1) % STYLES.length][0] }); }}>{STYLES.find((s) => s[0] === ui.wave.style)?.[1]}</button>
+    <button type="button" class="wo" data-zoomin aria-label="zoom in" disabled={ui.wave.beats <= WAVE_ZOOMS[0]} onclick={() => stepZoom(-1)}>+</button>
+    <span class="wobeats" data-beats={ui.wave.beats}>{ui.wave.beats} BEATS</span>
+    <button type="button" class="wo" data-zoomout aria-label="zoom out" disabled={ui.wave.beats >= WAVE_ZOOMS[WAVE_ZOOMS.length - 1]} onclick={() => stepZoom(1)}>−</button>
+  </div>
+  <canvas id="zoom" class="zoom" aria-label="both decks, zoomed to {ui.wave.beats} beats" bind:this={zoom} onpointerdown={down} onpointermove={move} onpointerup={release} onpointercancel={release} onlostpointercapture={release}></canvas>
   <div class="phase"><span class="mono small muted">PHASE</span><canvas id="phase" class="phasebar" bind:this={phase}></canvas><span id="phaseText" class="mono small muted" bind:this={phaseText}>—</span></div>
 </section>
