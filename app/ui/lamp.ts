@@ -20,7 +20,7 @@ export function lampSvg(className = "", label = "amp"): string {
 }
 
 /** Light each half by whether its deck is on air. Off air the half stays as a dim shape. */
-export function setLamp(root: ParentNode, onAir: { a: boolean; b: boolean }): void {
+export function setLamp(root: Element | Document, onAir: { a: boolean; b: boolean }): void {
   root.querySelectorAll<SVGPathElement>("[data-lampmark] [data-half]").forEach((p) => {
     const lit = onAir[p.dataset.half as "a" | "b"];
     p.setAttribute("fill-opacity", lit ? "1" : "0.22");

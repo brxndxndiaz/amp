@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "tapedb dev",
-    "build": "esbuild app/main.ts --bundle --format=esm --outfile=public/app.js --minify && esbuild app/analysis/worker.ts --bundle --format=iife --platform=browser --outfile=public/analysis.js --minify --external:fs --external:path --external:crypto && cp node_modules/signalsmith-stretch/SignalsmithStretch.mjs public/stretch.mjs",
-    "check": "tsc -p tsconfig.json",
+    "build": "vite build && esbuild app/analysis/worker.ts --bundle --format=iife --platform=browser --outfile=public/analysis.js --minify --external:fs --external:path --external:crypto && cp node_modules/signalsmith-stretch/SignalsmithStretch.mjs public/stretch.mjs",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "deploy": "npm run check && npm run build && wrangler deploy"
   },
   "dependencies": {
@@ -15,8 +15,12 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261110.1",
-    "esbuild": "^0.25.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "esbuild": "^0.28.2",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
     "typescript": "^5.9.3",
+    "vite": "^8.4.2",
     "wrangler": "^4"
   },
   "license": "AGPL-3.0-or-later"

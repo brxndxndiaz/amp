@@ -1,0 +1,48 @@
+<script lang="ts">
+  /** The mixer: two channel strips, the headphones section and the crossfader. */
+  import { useAmp } from "../../core/amp.svelte";
+  import { CHANNELS } from "../../state/ui.svelte";
+  import { drag, press } from "../actions";
+  import { PHONES_ICON } from "../icons";
+  import Knob from "./Knob.svelte";
+  import Strip from "./Strip.svelte";
+
+  const amp = useAmp();
+  const { ui, mixer, controls } = amp;
+  const LIGHT = "#EDEDEA";
+
+  const view = $derived.by(() => { void ui.v; return { x: mixer.xfader, split: mixer.phones.split }; });
+  let xW = $state(0);
+
+  function xfader(fx: number): void {
+    let v = fx * 2 - 1;
+    if (Math.abs(v) < 0.04) v = 0;
+    controls.xfader(v);
+  }
+
+  // While a finger is on a shared mixer control, this phone's touch is the newest: updates from the partner wait.
+  const fingers = new Set<number>();
+  function touch(e: PointerEvent): void {
+    if ((e.target as HTMLElement).closest("[data-knob],[data-chfader],#xfader")) { fingers.add(e.pointerId); ui.mixerFingers = fingers.size; }
+  }
+  $effect(() => {
+    const lift = (e: PointerEvent) => { fingers.delete(e.pointerId); ui.mixerFingers = fingers.size; };
+    addEventListener("pointerup", lift, true);
+    addEventListener("pointercancel", lift, true);
+    return () => { removeEventListener("pointerup", lift, true); removeEventListener("pointercancel", lift, true); };
+  });
+</script>
+
+<section id="mixView" class="mixview" onpointerdowncapture={touch}>
+  <div class="strips">{#each CHANNELS as ch (ch)}<Strip {ch} />{/each}</div>
+  <div class="xwrap">
+    <div class="phones" role="group" aria-label="headphones">
+      <span class="mono tiny muted plabel">{@html PHONES_ICON}PHONES</span>
+      <div class="knobwrap"><Knob get={() => mixer.phones.mix} set={(v) => controls.phones("mix", v)} color={LIGHT} label="headphones: cue to master" data={{ phones: "mix" }} /><span class="mono tiny muted">CUE · MST</span></div>
+      <div class="knobwrap"><Knob get={() => mixer.phones.level} set={(v) => controls.phones("level", v)} color={LIGHT} snap={false} fromMin label="headphones level" data={{ phones: "level" }} /><span class="mono tiny muted">LEVEL</span></div>
+      <div class="knobwrap"><button type="button" class="mini split" class:on={view.split} data-split aria-pressed={view.split} aria-label="mono split: cue left, master right" use:press={() => controls.split()}>SPLIT</button><span class="mono tiny muted">MONO</span></div>
+    </div>
+    <div class="row"><span class="mono small a">A</span><span class="mono tiny muted">CROSSFADER</span><span class="mono small b">B</span></div>
+    <div class="xfader" id="xfader" aria-label="crossfader" bind:clientWidth={xW} use:drag={xfader}><span class="track"></span><span class="zero"></span><span class="knob3" style:left="{12 + ((view.x + 1) / 2) * (xW - 24) - 13}px"></span></div>
+  </div>
+</section>
