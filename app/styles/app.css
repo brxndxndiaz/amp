@@ -595,3 +595,12 @@ main[data-layout=booth] .looprow .mini,main[data-layout=landscape] .looprow .min
 main[data-one="1"] .body{grid-template-rows:1fr 1fr auto;grid-template-areas:"left jog hot right" "left jog loop right" "lr lr lr lr"}
 main[data-one="1"] .looprow{grid-area:lr;margin:2px 0 0}
 main[data-one="1"] .looprow .mini{width:auto;height:26px}
+
+/* the key menu: KEY SYNC, ±1 semitone, ±10 cents, the track's own key */
+.bpmbox{position:relative}
+.keybtn{background:none;border:0;padding:0;font:inherit;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.keymenu{position:absolute;right:0;z-index:30;margin-top:4px;display:flex;gap:4px;padding:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px #0008}
+.keymenu .mini{width:auto;min-width:40px;height:30px;padding:0 6px}
+.xcurve{display:inline-flex;margin-left:auto;margin-right:8px}
+.xcurve .segb{height:22px;padding:0 7px;font-size:10px}
+.xrow{gap:8px;align-items:center}

@@ -62,6 +62,8 @@ export interface MixSnap {
   a: ChannelState;
   b: ChannelState;
   x: number;
+  /** The crossfader's curve (0 smooth .. 1 cut). Absent from older phones. */
+  xc?: number;
   /** Effects: BEAT FX, Smart CFX, held PAD FX and the sampler (app/fx/rack.svelte.ts). Absent from older phones. */
   fx?: FxSnap;
 }
@@ -435,7 +437,7 @@ export class RoomSession {
     if (this.mixDirty || !this.mixSigned) {
       const m = this.host.mixer;
       const fx = this.host.fxSnapshot?.();
-      const snap: MixSnap = { at: this.mixMine || 1, a: { ...m.state.a }, b: { ...m.state.b }, x: m.xfader, ...(fx ? { fx } : {}) };
+      const snap: MixSnap = { at: this.mixMine || 1, a: { ...m.state.a }, b: { ...m.state.b }, x: m.xfader, xc: m.xCurve, ...(fx ? { fx } : {}) };
       if (!this.mixLatest || snap.at >= this.mixLatest.at) {
         this.mixLatest = snap;
         this.mixSigned = await sign(key, snap);
@@ -571,6 +573,7 @@ export class RoomSession {
       }
     }
     if (typeof mix.x === "number" && mix.x !== m.xfader) m.setX(mix.x);
+    if (typeof mix.xc === "number" && mix.xc !== m.xCurve) m.setXCurve(mix.xc);
     if (mix.fx) this.host.applyFx?.(mix.fx, now);
     this.host.changed();
   }

@@ -105,6 +105,41 @@ export function keyColor(code: string): string | null {
   return m[2].toUpperCase() === "A" ? `hsl(${hue} 70% 62%)` : `hsl(${hue} 85% 74%)`;
 }
 
+/**
+ * A Camelot code moved by semitones (rounded to the nearest): one semitone up is
+ * seven steps round the wheel. Null for anything that isn't a Camelot code.
+ */
+export function shiftKey(code: string, semitones: number): string | null {
+  const m = /^(\d{1,2})([AB])$/i.exec(code.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (n < 1 || n > 12) return null;
+  const st = Math.round(semitones);
+  return `${(((n - 1 + 7 * st) % 12) + 12) % 12 + 1}${m[2].toUpperCase()}`;
+}
+
+/**
+ * KEY SYNC: the KEY SHIFT (whole semitones, -6..6) that puts a track in `mine` in key with
+ * `theirs`: the same key, its relative major or minor (same number), or one step round the
+ * wheel (same letter), whichever is the smallest move; 0 when they already mix.
+ * `offset` is the deck's key change that isn't its KEY SHIFT (the tempo, without MASTER TEMPO).
+ */
+export function keyMatch(mine: string, theirs: string, offset = 0): number | null {
+  const w = /^(\d{1,2})([AB])$/i.exec(theirs.trim());
+  if (!w || !shiftKey(mine, 0)) return null;
+  const wn = Number(w[1]), wl = w[2].toUpperCase();
+  let best: { s: number; cost: number } | null = null;
+  for (let s = -6; s <= 6; s++) {
+    const k = shiftKey(mine, s + offset)!, n = Number(k.slice(0, -1)), l = k.slice(-1);
+    const step = Math.min((n - wn + 12) % 12, (wn - n + 12) % 12);
+    const fit = n === wn ? (l === wl ? 0 : 0.25) : step === 1 && l === wl ? 0.5 : null;
+    if (fit === null) continue;
+    const cost = Math.abs(s) + fit;
+    if (!best || cost < best.cost) best = { s, cost };
+  }
+  return best ? best.s : null;
+}
+
 /** At most `n` at a time. */
 export function limiter(n: number) {
   let active = 0;

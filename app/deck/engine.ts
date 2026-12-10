@@ -109,7 +109,7 @@ export class Deck {
   private bend = 0;
   cue = 0;
   hotCues: (number | null)[] = noCues();
-  /** KEY SHIFT: semitones up or down, whatever the tempo (through the same pitch shifter as MASTER TEMPO). */
+  /** KEY SHIFT: semitones up or down (to 10 cents), whatever the tempo (through the same pitch shifter as MASTER TEMPO). */
   keyShift = 0;
   loop: Loop | null = null;
   /** QUANTIZE: cues and loop points land on the beat (on by default, as on a CDJ). */
@@ -493,9 +493,9 @@ export class Deck {
     this.onChange();
   }
 
-  /** KEY SHIFT: the key up or down by semitones (-12..12), the tempo as it is. */
+  /** KEY SHIFT: the key up or down by semitones (-12..12, in steps of 10 cents), the tempo as it is. */
   async setKeyShift(semitones: number): Promise<void> {
-    const k = Math.max(-12, Math.min(12, Math.round(semitones)));
+    const k = Math.max(-12, Math.min(12, Math.round(semitones * 10) / 10));
     if (k !== 0 && !(await this.shifter())) return;
     if (k === this.keyShift) return;
     const wasRouted = this.shifted;
@@ -503,6 +503,15 @@ export class Deck {
     if (wasRouted !== this.shifted) this.restartSound();
     else if (this.srcLocked) this.lockPitch(this.speed);
     this.onChange();
+  }
+
+  /**
+   * How far the key is from the track's own, in semitones, as heard: the KEY SHIFT, plus
+   * the tempo's pitch change when MASTER TEMPO is off.
+   */
+  get keyOffset(): number {
+    const tempo = this.masterTempo ? 0 : 12 * Math.log2(Math.max(0.05, this.rate));
+    return this.keyShift + tempo;
   }
 
   /** Does the sound go through the pitch shifter (MASTER TEMPO or a KEY SHIFT)? */

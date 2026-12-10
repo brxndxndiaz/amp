@@ -50,6 +50,12 @@ export class Mixer {
   readonly phones: PhonesState = { mix: 0, level: 0.8, split: false };
   /** -1 all A .. +1 all B. */
   xfader = 0;
+  /**
+   * The crossfader's curve, like a DJM's curve switch: 0 a smooth fade (both decks at full
+   * in the middle, each fading over the whole travel), 1 a sharp cut (each deck at full until
+   * the last few millimetres), for scratching.
+   */
+  xCurve = 0;
   /** A channel's knobs moved (color FX follow the filter knob). */
   onChannel: ((ch: Ch, s: ChannelState) => void) | null = null;
   /** Each channel's automatic gain, dB (from the track's loudness). */
@@ -157,6 +163,11 @@ export class Mixer {
     this.applyX();
   }
 
+  setXCurve(v: number): void {
+    this.xCurve = clamp(v, 0, 1);
+    this.applyX();
+  }
+
   /** The channel's CUE button: send it to the headphones. */
   toggleCue(ch: Ch): void {
     this.cue[ch] = !this.cue[ch];
@@ -210,10 +221,7 @@ export class Mixer {
   }
 
   private xGain(ch: Ch): number {
-    // Constant power: both decks at full in the middle.
-    const p = (this.xfader + 1) / 2;
-    const g = ch === "a" ? Math.cos(p * Math.PI / 2) : Math.sin(p * Math.PI / 2);
-    return Math.min(1, g * Math.SQRT2);
+    return xfaderGain(ch === "a" ? (1 - this.xfader) / 2 : (1 + this.xfader) / 2, this.xCurve);
   }
 
   private applyX(): void {
@@ -234,6 +242,16 @@ export class Mixer {
     h.masterSplit.gain.setTargetAtTime(p.split ? master : 0, t, 0.01);
     h.level.gain.setTargetAtTime(Math.pow((p.level + 1) / 2, 2) * 1.25, t, 0.01);
   }
+}
+
+/**
+ * A channel's crossfader gain. `d`: how far the crossfader is from the far end, towards this
+ * channel's side (0 at the other side, 1 at its own). Constant power, full in the middle; the
+ * curve narrows the fade to the last `w` of the travel (the whole of it smooth, 3% sharp).
+ */
+export function xfaderGain(d: number, curve: number): number {
+  const w = 1 - 0.97 * clamp(curve, 0, 1);
+  return Math.min(1, Math.sin(Math.min(1, clamp(d, 0, 1) / w) * Math.PI / 2) * Math.SQRT2);
 }
 
 /** The loudness every track is played at: club masters sit around -8 to -10 LUFS. */

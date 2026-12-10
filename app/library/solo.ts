@@ -14,7 +14,7 @@ interface SoloState {
   decks: Partial<Record<Ch, { id: string; pos: number; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null; key?: number }>>;
   /** The effects as they were set (none on, nothing held). */
   fx?: FxSnap;
-  mix: { a: ChannelState; b: ChannelState; x: number; phones: { mix: number; level: number } };
+  mix: { a: ChannelState; b: ChannelState; x: number; xc?: number; phones: { mix: number; level: number } };
   cur: Ch;
 }
 
@@ -42,7 +42,7 @@ export class Solo {
     const m = this.mixer;
     const state: SoloState = {
       decks: {},
-      mix: { a: { ...m.state.a }, b: { ...m.state.b }, x: m.xfader, phones: { mix: m.phones.mix, level: m.phones.level } },
+      mix: { a: { ...m.state.a }, b: { ...m.state.b }, x: m.xfader, xc: m.xCurve, phones: { mix: m.phones.mix, level: m.phones.level } },
       cur: this.cur(),
       fx: (() => { const f = this.fx.snapshot(); return { ...f, beat: { ...f.beat, on: false }, pad: { a: null, b: null }, smp: { ...f.smp, slots: [], hits: [] } }; })(),
     };
@@ -68,6 +68,7 @@ export class Solo {
       const m = this.mixer;
       for (const ch of ["a", "b"] as Ch[]) for (const k of CHANNEL_KEYS) m.set(ch, k, s.mix[ch][k]);
       m.setX(s.mix.x);
+      if (typeof s.mix.xc === "number") m.setXCurve(s.mix.xc);
       m.setPhones("mix", s.mix.phones.mix);
       m.setPhones("level", s.mix.phones.level);
       if (s.fx) this.fx.apply(s.fx, 0, () => {});

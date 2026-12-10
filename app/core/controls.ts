@@ -12,6 +12,7 @@ import type { Bind, ButtonAction, FxAction, Target } from "../midi/controllers";
 import type { ChannelState, Ch } from "../mix/mixer";
 import type { Track } from "../library/track";
 import type { Amp } from "./amp.svelte";
+import { keyMatch, shiftKey } from "../library/track";
 import { JUMPS, JUMP_SCALES, KEYBOARD, KEY_SHIFTS, LOOP_BEATS, PAD_FX, type PadMode } from "../deck/pads";
 import { serverNow } from "../sync/clock";
 import type { FxType } from "../fx/effects";
@@ -199,6 +200,23 @@ export class Controls implements MidiHost {
     if (this.plays(ch)) void this.deck(ch).setKeyShift(semitones);
   }
 
+  /** Fine key: up or down by 10 cents. */
+  keyNudge(ch: Ch, cents: number): void {
+    if (this.plays(ch)) void this.deck(ch).setKeyShift(this.deck(ch).keyShift + cents / 100);
+  }
+
+  /** KEY SYNC: shift this deck's key onto the other deck's (or its relative major/minor), the smallest move. */
+  keySync(ch: Ch): void {
+    if (!this.plays(ch)) return;
+    const other: Ch = ch === "a" ? "b" : "a";
+    const code = (c: Ch) => { const t = this.amp.bay.loaded[c]; return t?.tagKey ?? t?.analysis?.key.code ?? ""; };
+    const mine = code(ch), theirs = shiftKey(code(other), this.deck(other).keyOffset);
+    if (!mine || !theirs) { this.amp.ui.flashDeck(ch, "no key to match yet"); return; }
+    const d = this.deck(ch), s = keyMatch(mine, theirs, d.keyOffset - d.keyShift);
+    if (s === null) { this.amp.ui.flashDeck(ch, "no key to match yet"); return; }
+    void d.setKeyShift(s);
+  }
+
   /** BEAT JUMP by beats, from the screen or a key. */
   beatJump(ch: Ch, beats: number): void {
     if (this.plays(ch)) this.deck(ch).beatJump(beats);
@@ -302,6 +320,14 @@ export class Controls implements MidiHost {
 
   phones(key: "mix" | "level", v: number): void {
     this.amp.mixer.setPhones(key, v);
+    this.done();
+  }
+
+  /** The crossfader curve: 0 smooth, 0.5 in between, 1 a sharp cut. Part of the shared mixer in a room. */
+  xCurve(v: number): void {
+    if (!this.amp.mixerOpen) return;
+    this.amp.mixer.setXCurve(v);
+    this.amp.session?.mixerTouched();
     this.done();
   }
 

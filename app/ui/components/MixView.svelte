@@ -12,7 +12,7 @@
   const { ui, mixer, controls } = amp;
   const LIGHT = "#EDEDEA";
 
-  const view = $derived.by(() => { void ui.v; return { x: mixer.xfader, split: mixer.phones.split }; });
+  const view = $derived.by(() => { void ui.v; return { x: mixer.xfader, split: mixer.phones.split, curve: mixer.xCurve }; });
   let xW = $state(0);
 
   function xfader(fx: number): void {
@@ -43,7 +43,13 @@
       <div class="knobwrap"><Knob get={() => mixer.phones.level} set={(v) => controls.phones("level", v)} color={LIGHT} snap={false} fromMin label="headphones level" data={{ phones: "level" }} /><span class="mono tiny muted">LEVEL</span></div>
       <div class="knobwrap"><button type="button" class="mini split" class:on={view.split} data-split aria-pressed={view.split} aria-label="mono split: cue left, master right" use:press={() => controls.split()}>SPLIT</button><span class="mono tiny muted">MONO</span></div>
     </div>
-    <div class="row"><span class="mono small a">A</span><span class="mono tiny muted">CROSSFADER</span><span class="mono small b">B</span></div>
+    <div class="row xrow"><span class="mono small a">A</span><span class="mono tiny muted">CROSSFADER</span>
+      <span class="seg xcurve" role="group" aria-label="crossfader curve">
+        {#each [[0, "FADE"], [0.5, "MID"], [1, "CUT"]] as [v, label] (label)}
+          <button type="button" class="segb" class:on={Math.abs(view.curve - Number(v)) < 0.01} aria-pressed={Math.abs(view.curve - Number(v)) < 0.01} data-xcurve={label} title={label === "CUT" ? "sharp cut, for scratching" : label === "FADE" ? "smooth fade over the whole travel" : "a shorter fade"} use:press={() => controls.xCurve(Number(v))}>{label}</button>
+        {/each}
+      </span>
+      <span class="mono small b">B</span></div>
     <div class="xfader" id="xfader" aria-label="crossfader" bind:clientWidth={xW} use:drag={xfader}><span class="track"></span><span class="zero"></span><span class="knob3" style:left="{12 + ((view.x + 1) / 2) * (xW - 24) - 13}px"></span></div>
   </div>
   <!-- One screen (a laptop) has the effects in their own place, between the decks' heads. -->

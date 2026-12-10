@@ -2,7 +2,7 @@
   /** A deck's head: who plays it, ON AIR, the track, BPM, key, tempo, MT, the grid tools and the whole-track waveform. */
   import { onDestroy } from "svelte";
   import { useAmp } from "../../core/amp.svelte";
-  import { keyColor } from "../../library/track";
+  import { keyColor, shiftKey } from "../../library/track";
   import { capture, press } from "../actions";
   import { onFrame, dpr, shown } from "../frame";
   import { PALETTES, clock, drawOverview, overviewImage } from "../../ui/draw";
@@ -10,6 +10,7 @@
   import type { Ch } from "../../mix/mixer";
 
   let { ch }: { ch: Ch } = $props();
+  let keyMenu = $state(false);
   const amp = useAmp();
   const { ui, controls, bay } = amp;
   const d = $derived(amp.decks[ch]);
@@ -24,7 +25,8 @@
       title: ui.deckNote[ch] || (t ? t.name : "no track loaded"),
       hasTrack: !!t, note: !!ui.deckNote[ch],
       bpm: d.grid ? (d.grid.bpm * (1 + d.pitch / 100)).toFixed(1) : "---.-",
-      key: key && d.keyShift ? `${key} ${d.keyShift > 0 ? "+" : ""}${d.keyShift}` : key, keyColor: keyColor(key) ?? "",
+      key: key && d.keyShift ? `${shiftKey(key, d.keyShift) ?? key} ${d.keyShift > 0 ? "+" : "−"}${Math.abs(d.keyShift) % 1 ? Math.abs(d.keyShift).toFixed(1) : Math.abs(d.keyShift)}` : key, keyColor: keyColor(shiftKey(key, d.keyShift) ?? key) ?? "",
+      shift: d.keyShift,
       pitch: `${d.pitch > 0 ? "+" : ""}${d.pitch.toFixed(1)}%`,
       range: d.tempoRange === 50 ? "WIDE" : `±${d.tempoRange}`, wide: d.tempoRange > 8,
       mt: d.masterTempo, air,
@@ -88,7 +90,17 @@
   <div class="headtop"><span class="mono small deckname">DECK {D}<span class="who" data-who>{view.who}</span></span><span class="lamp mono small" class:on={view.air} data-lamp>{view.air ? "● ON AIR" : "○ OFF AIR"}</span></div>
   <div class="trackrow">
     <div class="trackinfo"><div class="title" class:muted={!view.hasTrack && !view.note} class:note={view.note} data-title>{view.title}</div><div class="mono small muted" data-times bind:this={times}>--:--  --:--</div></div>
-    <div class="bpmbox"><div class="bpm" data-bpm>{view.bpm}</div><div class="mono small muted"><span class="fg" data-key style:color={view.keyColor}>{view.key || "--"}</span>  <span data-pitch>{view.pitch}</span>{#if view.gain}  <span data-gain title="automatic gain: every track plays at the same loudness">{view.gain}</span>{/if}  <button type="button" class="rangebtn" class:wide={view.wide} data-range title="tempo range" use:press={() => controls.cycleRange(ch)}>{view.range}</button> <button type="button" class="mtbtn" class:on={view.mt} data-mt aria-pressed={view.mt} title="master tempo: change tempo without changing the key" use:press={() => controls.toggleMasterTempo(ch)}>MT</button> <button type="button" class="mtbtn gridbtn" class:on={ui.gridOpen[ch]} data-gridedit aria-pressed={ui.gridOpen[ch]} title="fix the beat grid" use:press={() => { ui.gridOpen[ch] = !ui.gridOpen[ch]; }}>GRID</button></div></div>
+    <div class="bpmbox"><div class="bpm" data-bpm>{view.bpm}</div><div class="mono small muted"><button type="button" class="keybtn fg" data-key style:color={view.keyColor} aria-expanded={keyMenu} title="key: match the other deck, or move it" use:press={() => { keyMenu = !keyMenu; }}>{view.key || "--"}</button>  <span data-pitch>{view.pitch}</span>{#if view.gain}  <span data-gain title="automatic gain: every track plays at the same loudness">{view.gain}</span>{/if}  <button type="button" class="rangebtn" class:wide={view.wide} data-range title="tempo range" use:press={() => controls.cycleRange(ch)}>{view.range}</button> <button type="button" class="mtbtn" class:on={view.mt} data-mt aria-pressed={view.mt} title="master tempo: change tempo without changing the key" use:press={() => controls.toggleMasterTempo(ch)}>MT</button> <button type="button" class="mtbtn gridbtn" class:on={ui.gridOpen[ch]} data-gridedit aria-pressed={ui.gridOpen[ch]} title="fix the beat grid" use:press={() => { ui.gridOpen[ch] = !ui.gridOpen[ch]; }}>GRID</button></div>
+    {#if keyMenu}
+      <div class="keymenu" role="group" aria-label="deck {D} key">
+        <button type="button" class="mini" data-keysync title="key sync: onto the other deck's key (or its relative), the smallest move" use:press={() => { controls.keySync(ch); keyMenu = false; }}>SYNC</button>
+        <button type="button" class="mini" data-keyshift="-1" aria-label="down a semitone" use:press={() => controls.keyShift(ch, view.shift - 1)}>−1</button>
+        <button type="button" class="mini" data-keynudge="-10" aria-label="down 10 cents" use:press={() => controls.keyNudge(ch, -10)}>−10¢</button>
+        <button type="button" class="mini" data-keynudge="10" aria-label="up 10 cents" use:press={() => controls.keyNudge(ch, 10)}>+10¢</button>
+        <button type="button" class="mini" data-keyshift="1" aria-label="up a semitone" use:press={() => controls.keyShift(ch, view.shift + 1)}>+1</button>
+        <button type="button" class="mini" data-keyreset aria-label="the track's own key" use:press={() => controls.keyShift(ch, 0)}>0</button>
+      </div>
+    {/if}</div>
   </div>
   <canvas class="overview" data-overview aria-label="deck {D} whole track; tap to move while paused" bind:this={overview} onpointerdown={overviewDown} onpointermove={(e) => { if (overview?.hasPointerCapture(e.pointerId)) seekAt(e); }}></canvas>
   <div class="gridbar" class:off={view.gridOff} data-gridbar hidden={!ui.gridOpen[ch]}>
