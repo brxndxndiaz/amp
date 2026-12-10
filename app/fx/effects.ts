@@ -7,18 +7,23 @@
  * output mixes with the dry signal depends on its kind:
  * - "send" effects (delay, echo, ping pong, reverb) add to the dry signal; their
  *   tails ring out after they're switched off, as on a DJM.
- * - "insert" effects (flanger, phaser, filter, trans, roll) replace part of it.
+ * - "insert" effects (flanger, phaser, filter, trans, roll, and the rest) replace part of it.
  */
-export type FxType = "delay" | "echo" | "pingpong" | "reverb" | "flanger" | "phaser" | "filter" | "trans" | "roll";
+export type FxType = "delay" | "echo" | "pingpong" | "reverb" | "flanger" | "phaser" | "filter" | "trans" | "roll"
+  | "reso" | "autopan" | "glitch" | "pitch" | "crush" | "dist" | "brake";
 export type FxKind = "send" | "insert";
 
 export interface FxInfo {
   type: FxType;
   name: string;
   kind: FxKind;
-  /** The beat fractions BEAT ◀ ▶ steps through, and where it starts. */
+  /** The beat fractions BEAT ◀ ▶ steps through, and where it starts (for PITCH: semitones). */
   beats: number[];
   start: number;
+  /** What BEAT ◀ ▶ sets: beats (the default) or semitones. */
+  unit?: "beats" | "semitones";
+  /** Plays fully wet whatever the LEVEL (BRAKE stops the sound; half of it would be odd). */
+  full?: boolean;
 }
 
 /** In the order BEAT FX SELECT steps through them. */
@@ -32,9 +37,24 @@ export const EFFECTS: FxInfo[] = [
   { type: "filter", name: "FILTER", kind: "insert", beats: [1, 2, 4, 8, 16, 32], start: 8 },
   { type: "trans", name: "TRANS", kind: "insert", beats: [1 / 8, 1 / 4, 1 / 2, 3 / 4, 1, 2], start: 1 / 2 },
   { type: "roll", name: "ROLL", kind: "insert", beats: [1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 2, 4], start: 1 / 2 },
+  { type: "reso", name: "RESO", kind: "insert", beats: [1, 2, 4, 8, 16, 32], start: 8 },
+  { type: "autopan", name: "AUTOPAN", kind: "insert", beats: [1 / 4, 1 / 2, 1, 2, 4, 8], start: 2 },
+  { type: "glitch", name: "GLITCH", kind: "insert", beats: [1 / 4, 1 / 2, 1, 2], start: 1 },
+  { type: "pitch", name: "PITCH", kind: "insert", beats: [-12, -7, -5, -3, -2, -1, 1, 2, 3, 5, 7, 12], start: 7, unit: "semitones" },
+  { type: "crush", name: "CRUSH", kind: "insert", beats: [1], start: 1 },
+  { type: "dist", name: "DIST", kind: "insert", beats: [1], start: 1 },
+  { type: "brake", name: "BRAKE", kind: "insert", beats: [1 / 2, 1, 2, 4, 8, 16], start: 2, full: true },
 ];
 
 export const info = (t: FxType): FxInfo => EFFECTS.find((e) => e.type === t)!;
+
+/** What BEAT ◀ ▶ shows for an effect: a beat fraction, semitones (+7), or a dash where it sets nothing. */
+export function amountLabel(t: FxType, b: number): string {
+  const i = info(t);
+  if (i.unit === "semitones") return `${b > 0 ? "+" : ""}${b}`;
+  if (i.beats.length < 2) return "–";
+  return beatsLabel(b);
+}
 
 /** A beat fraction as a DJ reads it: 1/4, 3/4, 1, 16. */
 export function beatsLabel(b: number): string {
@@ -401,6 +421,16 @@ class Roll implements Effect {
   dispose(): void { this.input.disconnect(); this.loop.disconnect(); this.output.disconnect(); }
 }
 
+/** The sound as it is (an effect this browser can't do). */
+class Through implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  constructor(ctx: BaseAudioContext) { this.input = gain(ctx); this.output = this.input; }
+  retime(): void {}
+  engage(): void {}
+  dispose(): void { this.input.disconnect(); }
+}
+
 /** -1 below zero, +1 above, with a steep ramp between (a sine through it is a square that starts on its rise). */
 function squareCurve(): Float32Array<ArrayBuffer> {
   const n = 1024, c = new Float32Array(n);
@@ -450,6 +480,67 @@ class AmpRoll extends AudioWorkletProcessor {
   }
 }
 registerProcessor("amp-roll", AmpRoll);
+
+class AmpCrush extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [{ name: "bits", defaultValue: 5, minValue: 1, maxValue: 16, automationRate: "k-rate" }, { name: "down", defaultValue: 8, minValue: 1, maxValue: 64, automationRate: "k-rate" }]; }
+  constructor() { super(); this.held = [0, 0]; this.n = 0; }
+  process(inputs, outputs, params) {
+    const inp = inputs[0], out = outputs[0], steps = Math.pow(2, params.bits[0] - 1), down = Math.round(params.down[0]);
+    for (let i = 0; i < out[0].length; i++, this.n++) {
+      for (let c = 0; c < out.length; c++) {
+        if (this.n % down === 0) { const x = (inp[c] ?? inp[0] ?? [])[i] ?? 0; this.held[c & 1] = Math.round(x * steps) / steps; }
+        out[c][i] = this.held[c & 1];
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("amp-crush", AmpCrush);
+
+class AmpGlitch extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [{ name: "t0", defaultValue: 0, minValue: 0, maxValue: 1e7, automationRate: "k-rate" }, { name: "period", defaultValue: 0.5, minValue: 0.01, maxValue: 8, automationRate: "k-rate" }, { name: "slice", defaultValue: 0.06, minValue: 0.003, maxValue: 1, automationRate: "k-rate" }]; }
+  constructor() { super(); this.size = Math.ceil(sampleRate * 9); this.ring = [new Float32Array(this.size), new Float32Array(this.size)]; }
+  process(inputs, outputs, params) {
+    const inp = inputs[0], out = outputs[0];
+    const t0 = Math.round(params.t0[0] * sampleRate), P = Math.max(128, Math.round(params.period[0] * sampleRate)), S = Math.max(64, Math.min(P, Math.round(params.slice[0] * sampleRate)));
+    for (let i = 0; i < out[0].length; i++) {
+      const f = currentFrame + i, ph = (((f - t0) % P) + P) % P, start = f - ph;
+      for (let c = 0; c < out.length; c++) {
+        const x = (inp[c] ?? inp[0] ?? [])[i] ?? 0, ring = this.ring[c & 1];
+        ring[f % this.size] = x;
+        // each stretch: its first slice as it comes, then that slice again and again
+        out[c][i] = ph < S ? x : ring[(start + (ph % S)) % this.size];
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("amp-glitch", AmpGlitch);
+
+class AmpPitch extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [{ name: "ratio", defaultValue: 1, minValue: 0.25, maxValue: 4, automationRate: "k-rate" }]; }
+  constructor() { super(); this.size = 1 << 15; this.ring = [new Float32Array(this.size), new Float32Array(this.size)]; this.w = 0; this.grain = Math.round(sampleRate * 0.06); this.d = 0; }
+  process(inputs, outputs, params) {
+    const inp = inputs[0], out = outputs[0], r = params.ratio[0], G = this.grain, M = this.size - 1;
+    for (let i = 0; i < out[0].length; i++) {
+      for (let c = 0; c < out.length; c++) this.ring[c & 1][this.w & M] = (inp[c] ?? inp[0] ?? [])[i] ?? 0;
+      // two read heads, half a grain apart, drifting through a grain-long window at the new speed; each fades in and out
+      this.d = (this.d + (1 - r) + G) % G;
+      for (let c = 0; c < out.length; c++) {
+        const ring = this.ring[c & 1]; let y = 0;
+        for (const off of [0, G / 2]) {
+          const d = (this.d + off) % G, w = Math.sin((Math.PI * d) / G);
+          const pos = this.w - d - 64, p0 = Math.floor(pos), fr = pos - p0;
+          y += w * w * (ring[p0 & M] * (1 - fr) + ring[(p0 + 1) & M] * fr);
+        }
+        out[c][i] = y;
+      }
+      this.w++;
+    }
+    return true;
+  }
+}
+registerProcessor("amp-pitch", AmpPitch);
 `;
 
 const worklets = new WeakSet<BaseAudioContext>();
@@ -511,6 +602,193 @@ class WorkletRoll implements Effect {
   }
 }
 
+/** RESO: a resonant four-pole low-pass rising over the chosen beats, then starting again: a build. */
+class Reso implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  /** -1..1 along each rise, on the audio clock: drives the cutoff through an octave curve. */
+  private ramp: ConstantSourceNode;
+
+  constructor(private ctx: BaseAudioContext) {
+    this.input = gain(ctx);
+    this.output = gain(ctx, 0.8);
+    const a = ctx.createBiquadFilter(), b = ctx.createBiquadFilter();
+    a.type = b.type = "lowpass"; a.Q.value = 0.7; b.Q.value = 12;
+    this.input.connect(a).connect(b).connect(this.output);
+    // -1..1 to 120 Hz .. ~11 kHz, even in octaves (as an ear hears a sweep)
+    const oct = ctx.createWaveShaper(), curve = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) curve[i] = (120 * Math.pow(2, (i / 1023) * 6.5)) / 12000;
+    oct.curve = curve;
+    const toHz = gain(ctx, 12000);
+    this.ramp = ctx.createConstantSource(); this.ramp.offset.value = -1;
+    a.frequency.value = 0; b.frequency.value = 0;
+    this.ramp.connect(oct).connect(toHz);
+    toHz.connect(a.frequency); toHz.connect(b.frequency);
+    this.ramp.start();
+  }
+
+  retime(beatSec: number, beats: number, nextBeat: number): void {
+    const P = Math.max(0.1, beatSec * beats), now = this.ctx.currentTime, o = this.ramp.offset;
+    // the rise that's under way now, in step with the beat grid, then the next ones
+    const c0 = nextBeat - Math.ceil((nextBeat - now) / P) * P;
+    o.cancelScheduledValues(now);
+    o.setValueAtTime(-1 + (2 * (now - c0)) / P, now);
+    for (let k = 1; k <= 64; k++) {
+      const c = c0 + k * P;
+      o.linearRampToValueAtTime(1, c - 0.003);
+      o.setValueAtTime(-1, c);
+    }
+  }
+
+  engage(): void {}
+  dispose(): void { this.ramp.stop(); this.input.disconnect(); this.output.disconnect(); }
+}
+
+/** AUTOPAN: the sound swings from one side to the other, one round trip every few beats. */
+class AutoPan implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  private lfo: Lfo;
+
+  constructor(ctx: BaseAudioContext) {
+    this.input = gain(ctx);
+    this.output = gain(ctx);
+    const pan = ctx.createStereoPanner();
+    this.input.connect(pan).connect(this.output);
+    this.lfo = new Lfo(ctx, pan.pan, -1, 1, "sine");
+  }
+
+  retime(beatSec: number, beats: number, nextBeat: number, align: boolean): void { this.lfo.retime(beatSec * beats, nextBeat, align); }
+  engage(): void {}
+  dispose(): void { this.lfo.dispose(); this.input.disconnect(); this.output.disconnect(); }
+}
+
+/** DIST: overdrive, warm and loud, with the top end rounded off. */
+class Dist implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  constructor(ctx: BaseAudioContext) {
+    this.input = gain(ctx);
+    this.output = gain(ctx, 0.55);
+    const drive = gain(ctx, 4), shaper = ctx.createWaveShaper(), tone = ctx.createBiquadFilter();
+    const c = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) { const x = (i / 2047) * 2 - 1; c[i] = Math.tanh(3 * x) / Math.tanh(3); }
+    shaper.curve = c; shaper.oversample = "4x";
+    tone.type = "lowpass"; tone.frequency.value = 6500;
+    this.input.connect(drive).connect(shaper).connect(tone).connect(this.output);
+  }
+  retime(): void {}
+  engage(): void {}
+  dispose(): void { this.input.disconnect(); this.output.disconnect(); }
+}
+
+/** CRUSH where there's no AudioWorklet: fewer bits only (a staircase). */
+class PlainCrush implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  constructor(ctx: BaseAudioContext) {
+    this.input = gain(ctx);
+    this.output = gain(ctx);
+    const shaper = ctx.createWaveShaper(), c = new Float32Array(4096), steps = 16;
+    for (let i = 0; i < 4096; i++) { const x = (i / 4095) * 2 - 1; c[i] = Math.round(x * steps) / steps; }
+    shaper.curve = c;
+    this.input.connect(shaper).connect(this.output);
+  }
+  retime(): void {}
+  engage(): void {}
+  dispose(): void { this.input.disconnect(); this.output.disconnect(); }
+}
+
+/** CRUSH: fewer bits and a lower sample rate (an AudioWorklet holds each sample for several). */
+class Crush implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  private node: AudioWorkletNode;
+  constructor(ctx: BaseAudioContext) {
+    this.input = gain(ctx);
+    this.output = gain(ctx);
+    this.node = new AudioWorkletNode(ctx, "amp-crush", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+    this.input.connect(this.node).connect(this.output);
+  }
+  retime(): void {}
+  engage(): void {}
+  dispose(): void { this.input.disconnect(); this.node.disconnect(); this.output.disconnect(); }
+}
+
+/**
+ * GLITCH: in every stretch of the chosen beats (from the beat grid), the first eighth is
+ * played and kept, and the rest of the stretch repeats it: a stutter that starts fresh
+ * on the beat each time.
+ */
+class Glitch implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  private node: AudioWorkletNode;
+  constructor(private ctx: BaseAudioContext) {
+    this.input = gain(ctx);
+    this.output = gain(ctx);
+    this.node = new AudioWorkletNode(ctx, "amp-glitch", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+    this.input.connect(this.node).connect(this.output);
+  }
+  retime(beatSec: number, beats: number, nextBeat: number): void {
+    const t = this.ctx.currentTime, period = span(beatSec, beats);
+    param(this.node, "period").setValueAtTime(period, t);
+    param(this.node, "slice").setValueAtTime(Math.max(0.01, period / 8), t);
+    param(this.node, "t0").setValueAtTime(nextBeat, t);
+  }
+  engage(): void {}
+  dispose(): void { this.input.disconnect(); this.node.disconnect(); this.output.disconnect(); }
+}
+
+/** PITCH: the sound up or down by semitones, the tempo as it is (two grains crossfaded, an AudioWorklet). */
+class Pitch implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  private node: AudioWorkletNode;
+  constructor(private ctx: BaseAudioContext) {
+    this.input = gain(ctx);
+    this.output = gain(ctx);
+    this.node = new AudioWorkletNode(ctx, "amp-pitch", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+    this.input.connect(this.node).connect(this.output);
+  }
+  retime(_beatSec: number, semitones: number): void {
+    param(this.node, "ratio").setValueAtTime(Math.pow(2, semitones / 12), this.ctx.currentTime);
+  }
+  engage(): void {}
+  dispose(): void { this.input.disconnect(); this.node.disconnect(); this.output.disconnect(); }
+}
+
+/**
+ * BRAKE: the sound slows to a stop over the chosen beats, as a turntable does when its
+ * motor is switched off (a delay line whose delay grows faster and faster), then silence.
+ */
+class Brake implements Effect {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  private delay: DelayNode;
+  private gate: GainNode;
+  private T = 1;
+  constructor(private ctx: BaseAudioContext) {
+    this.input = gain(ctx);
+    this.output = gain(ctx);
+    this.delay = ctx.createDelay(MAX_DELAY);
+    this.gate = gain(ctx, 1);
+    this.input.connect(this.delay).connect(this.gate).connect(this.output);
+  }
+  retime(beatSec: number, beats: number): void { this.T = Math.min(2 * (MAX_DELAY - 0.1), Math.max(0.2, beatSec * beats)); }
+  engage(at: number): void {
+    // speed 1 - t/T: the delay grows by t²/2T, reaching T/2 as the sound stops
+    const T = this.T, n = 256, curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const t = (i / (n - 1)) * T; curve[i] = (t * t) / (2 * T); }
+    this.delay.delayTime.cancelScheduledValues(at);
+    this.delay.delayTime.setValueAtTime(0, at);
+    this.delay.delayTime.setValueCurveAtTime(curve, at, T);
+    this.gate.gain.setValueAtTime(1, at + T * 0.92);
+    this.gate.gain.linearRampToValueAtTime(0, at + T);
+  }
+  dispose(): void { this.input.disconnect(); this.output.disconnect(); }
+}
+
 export function createEffect(ctx: BaseAudioContext, type: FxType): Effect {
   switch (type) {
     case "delay": case "echo": case "pingpong": return new Taps(ctx, TAPS[type]);
@@ -520,6 +798,14 @@ export function createEffect(ctx: BaseAudioContext, type: FxType): Effect {
     case "filter": return new Sweep(ctx);
     case "trans": return new Trans(ctx);
     case "roll": return worklets.has(ctx) ? new WorkletRoll(ctx) : new Roll(ctx);
+    case "reso": return new Reso(ctx);
+    case "autopan": return new AutoPan(ctx);
+    case "dist": return new Dist(ctx);
+    case "crush": return worklets.has(ctx) ? new Crush(ctx) : new PlainCrush(ctx);
+    // where there's no AudioWorklet these play through as they are
+    case "glitch": return worklets.has(ctx) ? new Glitch(ctx) : new Through(ctx);
+    case "pitch": return worklets.has(ctx) ? new Pitch(ctx) : new Through(ctx);
+    case "brake": return new Brake(ctx);
   }
 }
 
@@ -530,6 +816,7 @@ export function createEffect(ctx: BaseAudioContext, type: FxType): Effect {
  */
 export function mixFor(type: FxType, depth: number): { dry: number; wet: number } {
   const d = Math.max(0, Math.min(1, depth));
+  if (info(type).full) return { dry: 0, wet: 1 };
   switch (info(type).kind) {
     case "send": return { dry: 1, wet: d };
     default: return { dry: 1 - d, wet: d };

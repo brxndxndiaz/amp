@@ -5,7 +5,7 @@
    * it follows is shown beside it. And the sampler's volume.
    */
   import { useAmp } from "../../core/amp.svelte";
-  import { EFFECTS, beatsLabel } from "../../fx/effects";
+  import { EFFECTS, amountLabel } from "../../fx/effects";
   import { press } from "../actions";
   import Knob from "./Knob.svelte";
   import type { FxTarget } from "../../fx/rack.svelte";
@@ -19,7 +19,7 @@
     void fx.v; void ui.v;
     const b = fx.beat;
     const bpm = fx.bpm();
-    return { name: EFFECTS.find((e) => e.type === b.type)!.name, type: b.type, beats: beatsLabel(b.beats), on: b.on, cue: b.cue, target: fx.beatTarget, bpm: bpm ? bpm.toFixed(1) : "---.-" };
+    return { name: EFFECTS.find((e) => e.type === b.type)!.name, type: b.type, beats: amountLabel(b.type, b.beats), on: b.on, cue: b.cue, target: fx.beatTarget, bpm: bpm ? bpm.toFixed(1) : "---.-" };
   });
 </script>
 

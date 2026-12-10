@@ -76,9 +76,11 @@ export class FxUnit {
 
   select(type: FxType): void {
     if (type === this.type) return;
+    const unitBefore = info(this.type).unit ?? "beats";
     this.type = type;
     const choices = info(type).beats;
-    if (!choices.includes(this.beats)) this.beats = info(type).start;
+    // beats carry over between effects that count beats; semitones (PITCH) start where it starts
+    if (!choices.includes(this.beats) || (info(type).unit ?? "beats") !== unitBefore) this.beats = info(type).start;
     if (this.run) { this.retire(false); this.start(); }
   }
 
