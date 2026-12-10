@@ -128,7 +128,9 @@ export function sense(d) {
   let sinceReturn = 1e9; for (const x of a.returns || []) if (t >= x) sinceReturn = Math.min(sinceReturn, t - x);
   // intensity, eased between bar centres so it never steps
   const B = a.bar, barLen = (4 * 60) / a.bpm, fb = (t - B.t[0]) / barLen - 0.5, b0 = Math.max(0, Math.min(B.I.length - 1, Math.floor(fb))), b1 = Math.min(B.I.length - 1, b0 + 1), fr = Math.max(0, Math.min(1, fb - b0));
-  const I = B.I.length ? B.I[b0] * (1 - fr) + B.I[b1] * fr : 0, kickBar = B.kick.length ? B.kick[Math.max(0, Math.min(B.kick.length - 1, Math.floor((t - B.t[0]) / barLen)))] : 0;
+  // ...except across a drop or a return: there it steps, on the beat it lands, as the music does
+  const edgeT = B.t[0] + (b0 + 1) * barLen, edge = [...a.drops, ...(a.returns || [])].some((x) => Math.abs(x - edgeT) < barLen * 0.6);
+  const I = !B.I.length ? 0 : edge ? (t < edgeT ? B.I[b0] : B.I[b1]) : B.I[b0] * (1 - fr) + B.I[b1] * fr, kickBar = B.kick.length ? B.kick[Math.max(0, Math.min(B.kick.length - 1, Math.floor((t - B.t[0]) / barLen)))] : 0;
   const br = a.breaks.find(([x, y]) => t >= x && t < y);
   return { d, w: d.audible(), low: a.low[i] || 0, mid: a.mid[i] || 0, high: a.high[i] || 0, ...g, brk: !!br, brkP: br ? (t - br[0]) / (br[1] - br[0]) : 0, sinceDrop, toDrop, sinceReturn, I, kickBar, beatSec: 60 / a.bpm / d.rate };
 }
