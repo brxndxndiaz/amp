@@ -16,7 +16,8 @@ export default defineConfig({
     sourcemap: false,
     rolldownOptions: {
       input: "app/main.ts",
-      output: { entryFileNames: "app.js", assetFileNames: "app.[ext]", codeSplitting: false },
+      // One app.js, except the lounge (three.js, for listeners only), which loads when a listener opens it.
+      output: { entryFileNames: "app.js", assetFileNames: "app.[ext]", chunkFileNames: "lounge/[name]-[hash].js" },
     },
   },
 });

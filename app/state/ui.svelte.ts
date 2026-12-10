@@ -57,6 +57,8 @@ export class Ui {
     this.wave = { ...this.wave, ...change };
     try { localStorage.setItem("amp.wave", JSON.stringify(this.wave)); } catch { /* storage off */ }
   }
+  /** Listeners: the 3D lounge is showing (the plain waveforms step aside). */
+  loungeOn = $state(false);
   /** Which eight of the sixteen hot cues the pads show: 0 (A–H) or 1 (I–P). */
   hotPage = $state<Record<Ch, 0 | 1>>({ a: 0, b: 0 });
   /** EDIT on a deck's hot cue pads: a set pad opens its colour and name instead of jumping. */

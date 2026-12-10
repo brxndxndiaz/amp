@@ -681,3 +681,19 @@ main[data-layout=phone] .tmrow{flex-wrap:wrap}
 .mini.mic.talk{background:#F2913D;border-color:#F2913D}
 .micerr{color:#E8483D}
 .onmic{color:#E8483D;letter-spacing:.08em;margin:8px 0}
+
+/* the DJ's look in the lounge, in the room sheet */
+.lookpick{display:flex;flex-direction:column;gap:6px;margin:12px 0}
+.lookrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lookrow>.tiny{width:88px;flex:none;letter-spacing:.06em}
+
+/* the lounge, for listeners: the room in 3D above the now-playing card */
+.lounge{display:none}
+main[data-role=listen] .lounge{display:block;position:relative;height:clamp(300px,58dvh,680px);border-radius:18px;overflow:hidden;background:#07050a}
+main[data-role=listen]:not([data-lounge="1"]) .lounge:has([data-lounge=off]){display:none}
+.loungecanvas{display:block;width:100%;height:100%;touch-action:none}
+.loungelights{position:absolute;right:10px;bottom:10px;display:flex;gap:6px}
+.loungelights .chip{background:rgba(10,10,12,.6);backdrop-filter:blur(8px)}
+.loungelights .chip.on{background:#EDEDEA;color:#111}
+.loungeload{position:absolute;left:14px;bottom:12px}
+main[data-role=listen][data-lounge="1"] .waves{display:none!important}

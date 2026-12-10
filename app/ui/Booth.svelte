@@ -65,7 +65,7 @@
   });
 </script>
 
-<main class="deck" data-tab={ui.tab} data-cur={ui.cur} data-role={ui.role} data-layout={ui.layout} data-one={ui.one ? "1" : ""} data-social={social}>
+<main class="deck" data-tab={ui.tab} data-cur={ui.cur} data-role={ui.role} data-lounge={ui.loungeOn ? "1" : ""} data-layout={ui.layout} data-one={ui.one ? "1" : ""} data-social={social}>
   <TopBar />
   {#each CHANNELS as ch (ch)}<DeckHead {ch} />{/each}
   <ListenView />

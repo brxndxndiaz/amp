@@ -30,6 +30,7 @@ import { serverNow, startClock } from "../sync/clock";
 import { AMP_WORKSPACE_ID } from "../sync/workspace";
 import { open, sign, verifierFor, type RoomKeys, type Signed } from "./keys";
 import { Mic, type MicTopic } from "./mic";
+import { cleanLook, savedLook, keepLook, type Look } from "../lounge/look";
 
 export const LISTEN_DELAY = 1500;
 const KEEPALIVE = 4000;
@@ -97,6 +98,8 @@ interface DjPresence extends Social {
   decks: Partial<Record<Ch, Signed>>;
   mix?: Signed;
   crate: number;
+  /** How this DJ looks in the lounge (app/lounge/look.ts). */
+  look?: Look;
   /** The room's chat setting, signed with the room key (so only a DJ can change it). */
   cfg?: Signed;
 }
@@ -120,6 +123,8 @@ export interface Peer {
   clientId: string;
   home: Ch;
   since: number;
+  /** How this DJ looks in the lounge. */
+  look?: Look;
 }
 
 export interface SessionHost {
@@ -167,6 +172,19 @@ export class RoomSession {
   private remoteCrate = 0;
 
   private db!: RoomClient;
+  /** How you look in the lounge, as a DJ (kept on this device, sent with your presence). */
+  look: Look = savedLook();
+  setLook(change: Look): void {
+    this.look = cleanLook({ ...this.look, ...change });
+    keepLook(this.look);
+    if (this.role === "dj" && this.started) this.publishNow();
+    this.host.changed();
+  }
+  /** The look of the DJ playing `ch` (the deck's home DJ, else any DJ). */
+  lookFor(ch: Ch): Look {
+    return (this.peers.find((p) => p.home === ch) ?? this.peers[0])?.look ?? {};
+  }
+
   /** The booth mic: a DJ talks to the room (app/room/mic.ts). */
   mic: Mic | null = null;
   private room!: PresenceRoom;
@@ -463,7 +481,7 @@ export class RoomSession {
     const decks: Partial<Record<Ch, Signed>> = {};
     if (this.latestSigned.a) decks.a = this.latestSigned.a;
     if (this.latestSigned.b) decks.b = this.latestSigned.b;
-    const presence: DjPresence = { r: "dj", home: this.home, since: this.since, pub: this.keys.pub, decks, crate: Math.max(this.crateRev, this.remoteCrate), ...this.social };
+    const presence: DjPresence = { r: "dj", home: this.home, since: this.since, pub: this.keys.pub, decks, crate: Math.max(this.crateRev, this.remoteCrate), look: this.look, ...this.social };
     if (this.cfgSigned) presence.cfg = this.cfgSigned;
     if (this.mixSigned) presence.mix = this.mixSigned;
     try {
@@ -515,7 +533,7 @@ export class RoomSession {
         // A DJ entry counts only if it carries something signed with the room key.
         const proof = p.decks?.a ?? p.decks?.b ?? p.mix;
         if (!proof || !(await open(this.verify, proof))) continue;
-        djs.push({ clientId: peer.clientId, home: p.home, since: Number(p.since) || 0 });
+        djs.push({ clientId: peer.clientId, home: p.home, since: Number(p.since) || 0, look: cleanLook(p.look) });
         const cfg = p.cfg ? await open<SocialCfg>(this.verify, p.cfg) : null;
         if (cfg && ["all", "react", "off"].includes(cfg.mode) && cfg.at > this.modeAt) {
           this.mode = cfg.mode; this.modeAt = cfg.at; this.cfgSigned = p.cfg!;

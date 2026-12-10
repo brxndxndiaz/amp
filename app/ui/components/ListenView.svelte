@@ -3,6 +3,7 @@
   import { useAmp } from "../../core/amp.svelte";
   import { CHANNELS } from "../../state/ui.svelte";
   import { LISTEN_DELAY } from "../../room/session";
+  import Lounge from "./Lounge.svelte";
 
   const amp = useAmp();
   const { ui, bay, mixer, decks, room } = amp;
@@ -52,6 +53,7 @@
   const talking = $derived.by(() => { void amp.ui.v; return !!amp.session?.mic?.someoneTalking(); });
 </script>
 
+{#if amp.session?.role === "listen"}<Lounge />{/if}
 <section class="listenview" id="listenView">
   <div class="livebig mono"><span class="dot"></span><span id="listenStatus">{status}</span></div>
   <div class="nowplaying">
