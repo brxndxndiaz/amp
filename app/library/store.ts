@@ -98,6 +98,9 @@ export interface SavedTrack {
   cue?: number;
   hot?: (number | null)[];
   hotMeta?: (import("../deck/engine").HotMeta | null)[];
+  /** Your rating (0–5 stars) and colour (app/library/query.ts TRACK_COLORS). */
+  rating?: number;
+  color?: string;
   /** TAGS_VERSION the file's tags were read with. */
   tagsV?: number;
   added: number;
@@ -121,4 +124,13 @@ export function saveSession(state: unknown): Promise<unknown> {
 
 export function savedSession<T>(): Promise<T | null> {
   return run<T>(SESSION, "readonly", (s) => s.get("solo") as IDBRequest<T>);
+}
+
+/** Anything else amp keeps between visits on this device (playlists, history), by name. */
+export function saveKept(name: string, value: unknown): Promise<unknown> {
+  return run(SESSION, "readwrite", (s) => s.put(value, name));
+}
+
+export function savedKept<T>(name: string): Promise<T | null> {
+  return run<T>(SESSION, "readonly", (s) => s.get(name) as IDBRequest<T>);
 }

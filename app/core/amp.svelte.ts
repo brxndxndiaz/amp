@@ -14,6 +14,8 @@ import { Ui, other, CHANNELS } from "../state/ui.svelte";
 import { Room, chatName } from "../room/room.svelte";
 import { Library } from "../library/library.svelte";
 import { AccountSync } from "../library/account-sync.svelte";
+import { Collection, PLAYED_AFTER } from "../library/collection.svelte";
+import { label, rowBpm, rowKey, type Track } from "../library/track";
 import { AnalysisQueue } from "../analysis/queue";
 import { DeckBay } from "../deck/bay";
 import { Glide, phaseMs } from "../deck/tempo";
@@ -36,6 +38,8 @@ export class Amp {
   readonly room = new Room();
   readonly library: Library;
   readonly account: AccountSync;
+  /** Playlists and history. */
+  readonly collection: Collection;
   readonly analysis: AnalysisQueue;
   readonly bay: DeckBay;
   readonly mixer: Mixer;
@@ -58,7 +62,8 @@ export class Amp {
       added: () => void this.analysis.fill(),
       note: (text) => { this.ui.browseNote = text; },
     });
-    this.account = new AccountSync(this.library, (t) => this.bay.onDeck(t), () => void this.analysis.fill());
+    this.collection = new Collection(() => this.account.schedulePush());
+    this.account = new AccountSync(this.library, this.collection, (t) => this.bay.onDeck(t), () => void this.analysis.fill());
     this.bay = new DeckBay(ctx, {
       library: this.library,
       roomId: () => this.room.keys?.id ?? null,
@@ -150,6 +155,7 @@ export class Amp {
     document.addEventListener("visibilitychange", () => { if (document.hidden) this.solo.save(); });
     void this.samples.restore();
     await this.library.restore();
+    await this.collection.restore();
     if (!this.room.keys) {
       const cur = await this.solo.restore();
       if (cur) this.ui.cur = cur;
@@ -204,9 +210,31 @@ export class Amp {
     location.href = "/app";
   }
 
+  /** Per deck: the track whose time out loud is being counted for the history, and how long so far. */
+  private air: Record<Ch, { t: Track | null; s: number; at: number; done: boolean }> = { a: { t: null, s: 0, at: 0, done: false }, b: { t: null, s: 0, at: 0, done: false } };
+
+  /** A track that has played out loud (fader up, crossfader its way, playing) for 30 s goes in the history, once per load. */
+  private countAir(): void {
+    const now = performance.now() / 1000;
+    for (const ch of CHANNELS) {
+      const a = this.air[ch], t = this.bay.loaded[ch];
+      if (a.t !== t) { a.t = t; a.s = 0; a.done = false; }
+      const dt = Math.min(0.25, Math.max(0, now - a.at));
+      a.at = now;
+      if (!t || a.done || this.listening || !this.mine(ch) || !this.decks[ch].playing || !this.mixer?.onAir(ch)) continue;
+      a.s += dt;
+      if (a.s < PLAYED_AFTER) continue;
+      a.done = true;
+      const own = this.library.tracks.find((x) => x.twin === t) ?? t;
+      const { title, artist } = label(own);
+      this.collection.played({ key: own.key, title, artist, bpm: Math.round(rowBpm(own) * 10) / 10, code: rowKey(own) });
+    }
+  }
+
   /** Every frame: the room's clock, GLIDE, and the controller's lights. */
   frame(): void {
     this.session?.frame();
+    this.countAir();
     if (this.glide.step()) this.changed();
     this.fx.tick();
     this.midi?.updateLeds();
@@ -223,7 +251,7 @@ export class Amp {
       get session() { return amp.session; },
       get midi() { return amp.midi; },
       send: (name: string) => this.crate.sendForTest(name),
-      fx: this.fx, samples: this.samples, ui: this.ui, controls: this.controls,
+      fx: this.fx, samples: this.samples, ui: this.ui, controls: this.controls, collection: this.collection,
     };
   }
 }

@@ -6,11 +6,12 @@
  */
 import type { AnalysisResult } from "../analysis/types";
 import type { SavedTrack } from "./store";
+import type { CollectionDoc } from "./collection.svelte";
 
 export interface Account { signedIn: boolean; name?: string; picture?: string }
 
 /** What the account keeps: your tracks, and which ones you removed (so they go everywhere). */
-export interface LibraryDoc { rev: number; tracks: (SavedTrack & { updated?: number })[]; removed?: Record<string, number> }
+export interface LibraryDoc { rev: number; tracks: (SavedTrack & { updated?: number })[]; removed?: Record<string, number>; collection?: CollectionDoc }
 
 const send = (path: string, method: string, body?: string) =>
   fetch(path, { method, headers: { "x-amp": "1", ...(body ? { "content-type": "application/json" } : {}) }, body, credentials: "same-origin" });

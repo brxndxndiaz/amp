@@ -136,9 +136,9 @@ main[data-social=react] .chatoverlay .ovline:not(.dj){display:none}
 .loopbtn{height:36px;border-radius:10px;border:1px solid var(--line);background:transparent;font-family:'JetBrains Mono',monospace;font-size:12px}
 .loopbtn.on{background:var(--fg);color:var(--ink);border-color:var(--fg);font-weight:700}
 .list{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
-.item{display:grid;grid-template-columns:44px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px var(--acts,216px);align-items:center;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line)}
+.item{display:grid;grid-template-columns:44px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px 74px var(--acts,252px);align-items:center;gap:12px;padding:8px 2px;border-bottom:1px solid var(--line)}
 .item.folder{grid-template-columns:minmax(0,1fr) auto auto}
-.cols{display:grid;grid-template-columns:44px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px var(--acts,216px);gap:12px;padding:0 2px 4px;letter-spacing:.06em;border-bottom:1px solid var(--line)}
+.cols{display:grid;grid-template-columns:44px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px 74px var(--acts,252px);gap:12px;padding:0 2px 4px;letter-spacing:.06em;border-bottom:1px solid var(--line)}
 .cover{width:44px;height:44px;border-radius:6px;background:#202027 center/cover no-repeat;display:flex;align-items:center;justify-content:center;color:var(--muted)}
 .num{text-align:right;font-size:13px;font-variant-numeric:tabular-nums}
 .key{color:var(--fg)}
@@ -337,7 +337,7 @@ main[data-one="1"] .add{height:40px;width:auto;flex-direction:row;gap:6px;paddin
 main[data-one="1"] .add svg{height:16px}
 main[data-one="1"] .item{padding:5px 2px}
 main[data-one="1"] .cover{width:38px;height:38px}
-main[data-one="1"] .item,main[data-one="1"] .cols{grid-template-columns:38px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px var(--acts,216px)}
+main[data-one="1"] .item,main[data-one="1"] .cols{grid-template-columns:38px minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) 64px 44px 52px 74px var(--acts,252px)}
 main[data-one="1"] .slot{height:34px}
 main[data-one="1"] .rm{height:34px}
 
@@ -639,3 +639,32 @@ main[data-one="1"] .padbar .padmode{min-width:58px;padding:0 5px}
 .fxchain .preset{display:inline-flex}
 .fxchain .preset button{height:28px;padding:0 8px;border-radius:8px 0 0 8px}
 .fxchain .preset .x{border-left:0;border-radius:0 8px 8px 0;padding:0 7px;color:var(--muted)}
+
+/* BROWSE: what to list (all, history, playlists), stars, colours, a track's menu */
+.views{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;align-items:center;min-width:0;flex:0 1 auto;max-width:40%}
+main[data-layout=phone] .views{max-width:none}
+.views::-webkit-scrollbar{display:none}
+.chip{flex:none;height:28px;padding:0 10px;border-radius:14px;border:1px solid var(--line);background:transparent;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.04em;white-space:nowrap}
+.chip.on{background:var(--fg);color:var(--ink);border-color:var(--fg)}
+.chip.on .muted{color:color-mix(in srgb,var(--ink) 60%,transparent)}
+.views input,.trackmenu input{height:28px;border-radius:14px;border:1px solid var(--fg);background:var(--bg);color:var(--fg);padding:0 10px;font-size:11px;min-width:120px}
+.item>.rate{display:flex;justify-content:flex-end;gap:0}
+.star{background:none;border:0;padding:0 1px;color:var(--muted);font-size:12px;line-height:1;cursor:pointer;opacity:.45}
+.star.on{color:#F2D544;opacity:1}
+.item:hover .star,.item.picked .star{opacity:1}
+.star.on~.star:not(.on){opacity:.45}
+.star.big{font-size:20px;padding:0 3px}
+.stars{color:#F2D544}
+.cover.tinted{box-shadow:0 0 0 2px var(--tc)}
+.acts .more,.acts .mv{width:28px;flex:none}
+.acts .more.on{background:var(--fg);color:var(--ink)}
+.browseview:has(.acts .mv) :is(.item,.cols){--acts:324px}
+.trackmenu{display:flex;flex-direction:column;gap:8px;padding:10px 12px;margin:2px 0 6px 52px;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.tmrow{display:flex;align-items:center;gap:6px;min-width:0}
+.tmrow.wrap{flex-wrap:wrap}
+.tmrow>.tiny:first-child{width:76px;flex:none;letter-spacing:.06em}
+.item.gone{opacity:.55}
+.linkbtn{background:none;border:0;color:var(--muted);text-decoration:underline;margin-left:8px;cursor:pointer;letter-spacing:.06em}
+main[data-layout=phone] .trackmenu{margin-left:0}
+main[data-layout=phone] .tmrow>.tiny:first-child{width:auto;flex-basis:100%}
+main[data-layout=phone] .tmrow{flex-wrap:wrap}

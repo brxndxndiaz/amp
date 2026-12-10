@@ -11,6 +11,7 @@ import { forget as forgetKept, keep, kept } from "./keep";
 import { TAGS_VERSION, readTags, thumbnail } from "./tags";
 import { parseRekordbox, rbKey, type RbTrack } from "./rekordbox";
 import { driveFetch } from "../sources/gdrive";
+import { parseQuery, TRACK_COLORS, type Fields } from "./query";
 import type { PickedFile } from "../sources/dropbox";
 import type { FittedGrid } from "../analysis/types";
 import { HOT_CUES, HOT_COLORS, type HotMeta } from "../deck/engine";
@@ -30,7 +31,7 @@ export interface LibraryHost {
   note(text: string): void;
 }
 
-export type SortKey = "title" | "artist" | "album" | "bpm" | "key" | "time" | "";
+export type SortKey = "title" | "artist" | "album" | "bpm" | "key" | "time" | "rating" | "";
 export interface Sort { by: SortKey; dir: 1 | -1 }
 export interface Folder { name: string; handle: FileSystemDirectoryHandle }
 
@@ -49,6 +50,9 @@ export class Library {
   v = $state(0);
   query = $state("");
   sort = $state<Sort>(loadSort());
+  /** What BROWSE lists: all your tracks, the history, or a playlist ("pl:<id>"). */
+  view = $state<"all" | "history" | `pl:${string}`>("all");
+  private parsed: { q: string; test: (f: Fields) => boolean } = { q: "", test: () => true };
   /** Remembered folders this browser needs a tap to open again. */
   readonly reopen: Folder[] = [];
   /** Keys of tracks you removed, with when: so they go on every device. */
@@ -189,7 +193,7 @@ export class Library {
     if (!t.key || isCrate(t)) return;
     const rec: SavedTrack = {
       id: t.id, key: t.key, name: t.name, source: t.source, path: t.path, size: t.size, title: t.title, artist: t.artist, album: t.album,
-      cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, hotMeta: t.hotMeta, tagsV: t.tagsV, added: t.added ?? Date.now(),
+      cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, hotMeta: t.hotMeta, rating: t.rating, color: t.color, tagsV: t.tagsV, added: t.added ?? Date.now(),
     };
     void saveTrack(rec);
     t.updated = Date.now();
@@ -337,9 +341,41 @@ export class Library {
     try { localStorage.setItem("amp.sort", JSON.stringify(this.sort)); } catch { /* private mode */ }
   }
 
+  /** The search (app/library/query.ts): words, and fields such as bpm:120-128 key:~8A rating:>=4. */
   matches(t: Track): boolean {
-    const q = this.query.trim().toLowerCase();
-    return !q || `${t.name} ${t.title ?? ""} ${t.artist ?? ""} ${t.album ?? ""} ${t.path ?? ""}`.toLowerCase().includes(q);
+    const q = this.query.trim();
+    if (!q) return true;
+    if (this.parsed.q !== q) this.parsed = { q, test: parseQuery(q) };
+    const { title, artist } = label(t);
+    return this.parsed.test({
+      title, artist, album: t.album ?? "", path: t.path ?? "",
+      text: `${t.name} ${title} ${artist} ${t.album ?? ""} ${t.path ?? ""}`.toLowerCase(),
+      bpm: rowBpm(t), key: rowKey(t), time: durationOf(t), rating: t.rating ?? 0, color: t.color ?? "",
+    });
+  }
+
+  /** Stars, 0–5 (the same again clears it, as rekordbox does). */
+  setRating(t: Track, n: number): void {
+    t.rating = t.rating === n ? 0 : Math.max(0, Math.min(5, Math.round(n)));
+    this.remember(t);
+    this.changed();
+  }
+
+  /** A colour from TRACK_COLORS, or "" for none. */
+  setColor(t: Track, hex: string): void {
+    t.color = TRACK_COLORS.some((c) => c.hex === hex) ? hex : undefined;
+    this.remember(t);
+    this.changed();
+  }
+
+  /** Your tracks in a playlist, in its order (tracks not on this device are left out). */
+  inList(keys: string[]): Track[] {
+    const byKey = new Map(this.tracks.filter((t) => t.key && !isCrate(t)).map((t) => [t.key!, t]));
+    return keys.map((k) => byKey.get(k)).filter((t): t is Track => !!t && this.matches(t));
+  }
+
+  byKey(key: string | undefined): Track | undefined {
+    return key ? this.tracks.find((t) => t.key === key && !isCrate(t)) : undefined;
   }
 
   /** Your tracks as the list shows them: by the chosen column, else by folder. */
@@ -353,6 +389,9 @@ export class Library {
     return this.tracks.filter((t) => isCrate(t) && !t.mine && this.matches(t)).sort((a, b) => this.compare(a, b));
   }
 
+  /** The chosen column's order, for a playlist sorted by a column. */
+  compareFor(a: Track, b: Track): number { return this.compare(a, b); }
+
   private compare(a: Track, b: Track): number {
     const { by, dir } = this.sort;
     if (!by) return 0;
@@ -365,7 +404,7 @@ export class Library {
       if (x && !y) return -1;
       return (naturally.compare(x, y) || naturally.compare(second(a), second(b)) || naturally.compare(label(a).title, label(b).title)) * dir;
     }
-    const v = (t: Track): string | number => by === "title" ? label(t).title.toLowerCase() : by === "bpm" ? rowBpm(t) : by === "key" ? keyRank(rowKey(t)) : durationOf(t);
+    const v = (t: Track): string | number => by === "title" ? label(t).title.toLowerCase() : by === "bpm" ? rowBpm(t) : by === "key" ? keyRank(rowKey(t)) : by === "rating" ? t.rating ?? 0 : durationOf(t);
     const x = v(a), y = v(b);
     // Tracks without the value (not analysed yet) always go last.
     if (!x && y) return 1;
