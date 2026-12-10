@@ -376,7 +376,7 @@ function body(ch: Ch): string {
       <div class="right">
         <button type="button" class="mini vinyl" data-vinyl aria-label="jog mode: vinyl">VINYL</button>
         <button type="button" class="mini sync" data-sync>SYNC</button>
-        <button type="button" class="mini glide" data-glide title="tempo transition: both decks move together from the tempo they share now to this track's own tempo, over 8 bars, staying in step">GLIDE</button>
+        <button type="button" class="mini glide" data-glide title="tempo transition: both decks move together from the tempo they share now to this track's own tempo, over 4 bars, staying in step">GLIDE</button>
         <div class="fader" data-tempo aria-label="deck ${ch.toUpperCase()} tempo"><span class="track"></span><span class="zero"></span><span class="knob"></span></div>
         <span class="mono tiny muted">TEMPO</span>
       </div>
@@ -885,9 +885,9 @@ function wireOverview(c: HTMLCanvasElement, ch: Ch): void {
 // How DJs move between tracks of different tempos: the incoming track is first played at the
 // outgoing one's tempo (SYNC), then both are moved together, a little at a time, to the incoming
 // track's own tempo (a 123 into a 127 passes through 125 on the way). GLIDE does that move: over
-// 8 bars, both decks follow one tempo curve, so they stay in step the whole way; a deck that
+// 4 bars, both decks follow one tempo curve, so they stay in step the whole way; a deck that
 // isn't playing or isn't yours stays where it is.
-const GLIDE_BARS = 8;
+const GLIDE_BARS = 4;
 let glide: { ch: Ch; from: number; to: number; t0: number; dur: number; follow: boolean; ratio: number } | null = null;
 
 function startGlide(ch: Ch): void {
