@@ -622,3 +622,20 @@ main[data-layout=booth]:not([data-one="1"]) .padbar .padshift{width:100%;padding
 main[data-one="1"] .padbar{gap:3px}
 main[data-one="1"] .padbar .padshift{padding:0 4px;font-size:9px;letter-spacing:0}
 main[data-one="1"] .padbar .padmode{min-width:58px;padding:0 5px}
+
+/* BEAT FX chain: up to three effects in series, and saved chains */
+.fxchainbtn{font-size:11px;font-weight:700}
+.fxchainbtn.on{background:var(--fg);color:var(--ink);border-color:var(--fg)}
+.fxchain{display:flex;flex-direction:column;gap:6px}
+.fxchain .chainrow{display:flex;align-items:center;gap:6px;min-width:0}
+.fxchain .chainname{flex:1;font-size:11px;font-weight:700}
+.fxchain select{flex:1;min-width:0;height:30px;border-radius:8px;border:1px solid var(--line);background:#15151A;color:var(--fg);font-size:11px;font-weight:700;padding:0 6px}
+.fxchain .mini{width:26px;height:28px;padding:0}
+.fxchain .chainamt{min-width:34px;text-align:center}
+.fxchain .chainnote{margin:0}
+.fxchain input{flex:1;min-width:0;height:30px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:0 8px;font-size:11px}
+.fxchain .chainrow>button{height:30px;padding:0 10px}
+.fxchain .presets{display:flex;flex-wrap:wrap;gap:6px}
+.fxchain .preset{display:inline-flex}
+.fxchain .preset button{height:28px;padding:0 8px;border-radius:8px 0 0 8px}
+.fxchain .preset .x{border-left:0;border-radius:0 8px 8px 0;padding:0 7px;color:var(--muted)}

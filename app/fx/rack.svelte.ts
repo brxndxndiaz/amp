@@ -24,9 +24,18 @@ import type { PadFxPreset } from "../deck/pads";
 
 export type FxTarget = Ch | "master";
 
+/** One effect in a BEAT FX chain: which, and its beat fraction (or semitones). */
+export interface ChainFx { type: FxType; beats: number }
+/** A saved chain: its name and up to three effects, the first being BEAT FX's own. */
+export interface FxPreset { name: string; fx: ChainFx[] }
+/** Up to three effects in series on BEAT FX, as Mixxx's effect chains. */
+export const CHAIN_MAX = 3;
+const PRESETS_KEY = "amp.fxchains";
+
 /** Effects as the room shares them. */
 export interface FxSnap {
-  beat: { type: FxType; beats: number; level: number; on: boolean; target: FxTarget };
+  /** `chain`: the effects after the first, in series (one LEVEL knob and one ON for all of them). */
+  beat: { type: FxType; beats: number; level: number; on: boolean; target: FxTarget; chain?: ChainFx[] };
   cfx: Record<Ch, CfxType>;
   /** PAD FX held on each channel, and since when. */
   pad: Record<Ch, (PadFxPreset & { at: number }) | null>;
@@ -43,6 +52,12 @@ const CHS: Ch[] = ["a", "b"];
 
 export class FxRack {
   readonly beat: FxUnit;
+  /** BEAT FX's chain: the second and third effects, after the first, each on its own insert point. */
+  readonly links: FxUnit[];
+  /** Which of the links are in use. */
+  linked = $state<boolean[]>([false, false]);
+  /** Saved chains (on this device). */
+  presets = $state<FxPreset[]>([]);
   readonly pad: Record<Ch, FxUnit>;
   readonly cfx: Record<Ch, ColorFx>;
   readonly sampler: Sampler;
@@ -54,6 +69,8 @@ export class FxRack {
   /** Recent sampler hits, newest last (for the room). */
   hits: { i: number; at: number; stop?: boolean }[] = [];
   private slots: Record<FxTarget, FxSlot>;
+  /** Each target's insert points for the chain's second and third effects. */
+  private linkSlots: Record<FxTarget, FxSlot[]>;
   private padSlots: Record<Ch, FxSlot>;
 
   constructor(private ctx: AudioContext, private mixer: Mixer, private decks: Record<Ch, Deck>) {
@@ -64,21 +81,26 @@ export class FxRack {
     this.cfx = { a: new ColorFx(ctx, deckClock("a")), b: new ColorFx(ctx, deckClock("b")) };
     this.pad = { a: new FxUnit(ctx, deckClock("a")), b: new FxUnit(ctx, deckClock("b")) };
     this.beat = new FxUnit(ctx, () => this.beatClock(), "echo");
+    this.links = [new FxUnit(ctx, () => this.beatClock(), "reso"), new FxUnit(ctx, () => this.beatClock(), "autopan")];
+    const two = () => [new FxSlot(ctx), new FxSlot(ctx)];
+    this.linkSlots = { a: two(), b: two(), master: two() };
+    try { const p = JSON.parse(localStorage.getItem(PRESETS_KEY) ?? "[]"); if (Array.isArray(p)) this.presets = p.map(cleanPreset).filter((x): x is FxPreset => !!x).slice(0, 24); } catch { /* storage off */ }
     this.sampler = new Sampler(ctx);
     this.sampler.onEnd = () => this.changed();
     for (const ch of CHS) {
       this.pad[ch].mount(this.padSlots[ch]);
       mixer.insert(ch, [this.cfx[ch], this.padSlots[ch]]);
-      mixer.insertPost(ch, [this.slots[ch]]);
+      mixer.insertPost(ch, [this.slots[ch], ...this.linkSlots[ch]]);
       this.slots[ch].pre = mixer.preFader(ch);
       this.slots[ch].cue = mixer.cueIn;
       this.cfx[ch].setKnob(mixer.state[ch].filter);
     }
     this.sampler.output.connect(mixer.masterIn);
-    mixer.insertMaster([this.slots.master]);
+    mixer.insertMaster([this.slots.master, ...this.linkSlots.master]);
     this.slots.master.pre = this.slots.master.input;
     this.slots.master.cue = mixer.cueIn;
     this.beat.mount(this.slots.master);
+    this.links.forEach((u, k) => u.mount(this.linkSlots.master[k]));
     mixer.onChannel = (ch, s) => this.cfx[ch].setKnob(s.filter);
   }
 
@@ -125,8 +147,66 @@ export class FxRack {
 
   stepBeats(dir: -1 | 1): void { this.beat.stepBeats(dir); this.changed(); }
   setBeats(b: number): void { this.beat.setBeats(b); this.changed(); }
-  setLevel(v: number): void { this.beat.setLevel(v); this.changed(); }
-  setOn(on: boolean): void { this.beat.setOn(on); this.changed(); }
+  /** LEVEL/DEPTH: one knob for the whole chain. */
+  setLevel(v: number): void { this.beat.setLevel(v); for (const u of this.links) u.setLevel(v); this.changed(); }
+  /** ON: the whole chain. */
+  setOn(on: boolean): void { this.beat.setOn(on); this.links.forEach((u, k) => u.setOn(on && this.linked[k])); this.changed(); }
+
+  // ---------- the chain ----------
+
+  /** The chain as it plays: BEAT FX's effect, then the links in use. */
+  chain(): ChainFx[] {
+    return [{ type: this.beat.type, beats: this.beat.beats }, ...this.links.flatMap((u, k) => (this.linked[k] ? [{ type: u.type, beats: u.beats }] : []))];
+  }
+
+  /** Put an effect in the chain's second or third place (null: take it out). */
+  setLink(k: number, type: FxType | null): void {
+    const u = this.links[k];
+    if (!u) return;
+    if (type) {
+      u.select(type);
+      // a new effect in the chain starts at its own beat fraction, not the one the place last had
+      if (!this.linked[k]) u.setBeats(info(type).start);
+    }
+    this.linked[k] = !!type;
+    u.setLevel(this.beat.level);
+    u.setOn(!!type && this.beat.on);
+    this.changed();
+  }
+
+  linkBeats(k: number, dir: -1 | 1): void { this.links[k]?.stepBeats(dir); this.changed(); }
+
+  /** A whole chain at once (a preset, or the room's). */
+  setChain(fx: ChainFx[]): void {
+    const [first, ...rest] = fx.filter((f) => EFFECTS.some((e) => e.type === f.type)).slice(0, CHAIN_MAX);
+    if (!first) return;
+    if (first.type !== this.beat.type) this.beat.select(first.type);
+    if (info(first.type).beats.includes(first.beats) && first.beats !== this.beat.beats) this.beat.setBeats(first.beats);
+    this.links.forEach((u, k) => {
+      const f = rest[k];
+      if (f && f.type !== u.type) u.select(f.type);
+      if (f && info(f.type).beats.includes(f.beats) && f.beats !== u.beats) u.setBeats(f.beats);
+      if (!!f !== this.linked[k] || (f && u.on !== this.beat.on)) { this.linked[k] = !!f; u.setLevel(this.beat.level); u.setOn(!!f && this.beat.on); }
+    });
+    this.changed();
+  }
+
+  /** Save the chain as it is now, under a name (the same name: replaced). */
+  savePreset(name: string): void {
+    const n = name.trim().slice(0, 24) || this.chain().map((f) => info(f.type).name).join(" + ");
+    this.presets = [...this.presets.filter((p) => p.name !== n), { name: n, fx: this.chain() }].slice(-24);
+    this.keepPresets();
+  }
+
+  deletePreset(name: string): void {
+    this.presets = this.presets.filter((p) => p.name !== name);
+    this.keepPresets();
+  }
+
+  private keepPresets(): void {
+    try { localStorage.setItem(PRESETS_KEY, JSON.stringify(this.presets)); } catch { /* storage off: this session only */ }
+    this.changed();
+  }
   /** BEAT FX CUE: the effect in your headphones (yours only: not shared in a room). */
   setCue(cue: boolean): void { this.beat.setCue(cue); this.changed(); }
 
@@ -134,6 +214,7 @@ export class FxRack {
   setTarget(t: FxTarget): void {
     this.beatTarget = t;
     this.beat.mount(this.slots[t]);
+    this.links.forEach((u, k) => u.mount(this.linkSlots[t][k]));
     this.changed();
   }
 
@@ -179,6 +260,7 @@ export class FxRack {
   /** Every frame: effects follow the tempo. */
   tick(): void {
     this.beat.tick();
+    for (const u of this.links) u.tick();
     for (const ch of CHS) { this.pad[ch].tick(); this.cfx[ch].tick(); }
   }
 
@@ -187,7 +269,7 @@ export class FxRack {
   snapshot(): FxSnap {
     const b = this.beat;
     return {
-      beat: { type: b.type, beats: b.beats, level: Math.round(b.level * 1000) / 1000, on: b.on, target: this.beatTarget },
+      beat: { type: b.type, beats: b.beats, level: Math.round(b.level * 1000) / 1000, on: b.on, target: this.beatTarget, chain: this.chain().slice(1) },
       cfx: { a: this.cfx.a.type, b: this.cfx.b.type },
       pad: {
         a: this.held.a ? { ...this.held.a.preset, at: this.held.a.at } : null,
@@ -212,8 +294,9 @@ export class FxRack {
       if (b.target !== this.beatTarget && (b.target === "a" || b.target === "b" || b.target === "master")) this.setTarget(b.target);
       if (b.type !== this.beat.type) this.beat.select(b.type);
       if (typeof b.beats === "number" && info(b.type).beats.includes(b.beats) && b.beats !== this.beat.beats) this.beat.setBeats(b.beats);
-      if (typeof b.level === "number" && Math.abs(b.level - this.beat.level) > 1e-3) this.beat.setLevel(b.level);
-      if (typeof b.on === "boolean") this.beat.setOn(b.on);
+      if (Array.isArray(b.chain)) this.setChain([{ type: this.beat.type, beats: this.beat.beats }, ...b.chain.slice(0, CHAIN_MAX - 1)]);
+      if (typeof b.level === "number" && Math.abs(b.level - this.beat.level) > 1e-3) this.setLevel(b.level);
+      if (typeof b.on === "boolean") this.setOn(b.on);
     }
     for (const ch of CHS) {
       const t = f.cfx?.[ch];
@@ -241,4 +324,13 @@ export class FxRack {
     }
     this.changed();
   }
+}
+
+/** A saved chain read back from storage: only effects amp has, at most three. */
+function cleanPreset(p: unknown): FxPreset | null {
+  if (!p || typeof p !== "object") return null;
+  const { name, fx } = p as { name?: unknown; fx?: unknown };
+  if (typeof name !== "string" || !Array.isArray(fx)) return null;
+  const ok = fx.filter((f): f is ChainFx => !!f && EFFECTS.some((e) => e.type === f.type) && typeof f.beats === "number" && info(f.type).beats.includes(f.beats)).slice(0, CHAIN_MAX);
+  return ok.length ? { name: name.slice(0, 24), fx: ok } : null;
 }

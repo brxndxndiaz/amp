@@ -17,7 +17,7 @@ import { JUMPS, JUMP_SCALES, KEYBOARD, KEY_SHIFTS, LOOP_BEATS, PAD_FX, type PadM
 import { serverNow } from "../sync/clock";
 import type { FxType } from "../fx/effects";
 import type { CfxType } from "../fx/cfx";
-import type { FxTarget } from "../fx/rack.svelte";
+import type { FxPreset, FxTarget } from "../fx/rack.svelte";
 import { CFX } from "../fx/cfx";
 
 export class Controls implements MidiHost {
@@ -285,6 +285,10 @@ export class Controls implements MidiHost {
   fxLevel(v: number): void { this.fxDo(() => this.amp.fx.setLevel(v)); }
   fxOn(on: boolean = !this.amp.fx.beat.on): void { this.fxDo(() => this.amp.fx.setOn(on)); }
   fxTarget(t: FxTarget): void { this.fxDo(() => this.amp.fx.setTarget(t)); }
+  /** The chain: an effect in second or third place (null takes it out), its beats, a saved chain. */
+  fxLink(k: number, type: FxType | null): void { this.fxDo(() => this.amp.fx.setLink(k, type)); }
+  fxLinkBeats(k: number, dir: -1 | 1): void { this.fxDo(() => this.amp.fx.linkBeats(k, dir)); }
+  fxPreset(p: FxPreset): void { this.fxDo(() => this.amp.fx.setChain(p.fx)); }
   /** BEAT FX CUE: the effect in your own headphones (not shared: the room hears it only with ON). */
   fxCue(cue: boolean = !this.amp.fx.beat.cue): void { if (!this.amp.mixerOpen) return; this.amp.fx.setCue(cue); this.amp.changed(); }
 
