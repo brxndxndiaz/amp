@@ -23,7 +23,7 @@ a{color:#EDEDEA}
 <main>
 <a class="home" href="/"><svg viewBox="-55.5 -58 113 116" aria-hidden="true"><path d="M-4.5 -57 A50 50 0 0 0 -4.5 43 Z" fill="#FF7A3D"/><path d="M4.5 -43 A50 50 0 0 1 4.5 57 Z" fill="#4D7CFF"/></svg>amp</a>
 <h1>privacy</h1>
-<p class="muted">last updated 9 December 2026, 23:20</p>
+<p class="muted">last updated 10 December 2026, 04:20</p>
 <p>amp is a free, open-source DJ app made by Brandon Diaz. It runs in your browser at amp.brndndiaz.dev. This page says what amp does with your data. Questions: <a href="mailto:info@brndndiaz.dev">info@brndndiaz.dev</a>.</p>
 
 <h2>the short version</h2>
@@ -35,12 +35,12 @@ a{color:#EDEDEA}
 </ul>
 
 <h2>playing alone</h2>
-<p>Tracks you add from your device, Google Drive or Dropbox are read and analysed (BPM, beat grid, key) in your browser, and their tags (title, artist, album, BPM, key, cover art) are read from the files. So your library is still there after a refresh or on your next visit, amp keeps a copy of each track, its details and its cue points in this browser's own storage on your device, along with what was on the decks. None of it is uploaded. Removing a track (✕) deletes amp's copy; clearing this site's data in your browser deletes all of it.</p>
+<p>Tracks you add from your device, Google Drive or Dropbox are read and analysed (BPM, beat grid, key) in your browser, and their tags (title, artist, album, BPM, key, cover art) are read from the files. So your library is still there after a refresh or on your next visit, amp keeps a copy of each track, its details and its cue points in this browser's own storage on your device, along with what was on the decks, your effect settings and your sampler's sounds. None of it is uploaded. Removing a track (✕) deletes amp's copy; clearing this site's data in your browser deletes all of it.</p>
 
 <h2>rooms</h2>
 <p>When you open or join a room, the state of the decks and the mixer (positions, tempo, EQ, which track is on which deck) is passed live between the people in the room through amp's server. It's held in memory while the room is open and never written to a database. Nothing is recorded.</p>
 <p>If the DJs allow it, listeners can chat and send reactions. Your chat name (one you pick, your account's first name, or a "guest" number) and your last few messages travel the same way: live, to the people in the room at that moment, held in memory and never stored. When you leave, they're gone.</p>
-<p>A track you add in a room is uploaded to that room's crate so the other DJ and the listeners can play it. The crate is stored with Cloudflare R2 and holds the audio file, its analysis, its file name, length, BPM and key, and which deck added it. Anyone with the room's DJ link or listen link can play it. A DJ in the room can remove a track; every track is deleted automatically 30 days after it was uploaded. Only add music you have the right to share with the people you invite.</p>
+<p>A track you add in a room is uploaded to that room's crate so the other DJ and the listeners can play it. The crate is stored with Cloudflare R2 and holds the audio file, its analysis, its file name, length, BPM and key, and which deck added it. Anyone with the room's DJ link or listen link can play it. A sound a DJ loads into the sampler in a room is uploaded the same way, so everyone hears it when it plays. A DJ in the room can remove a track; every track and sound is deleted automatically 30 days after it was uploaded. Only add music you have the right to share with the people you invite.</p>
 <p>The room key in a DJ link stays in the part of the link after the #, which browsers don't send to servers.</p>
 
 <h2>your account (optional)</h2>

@@ -7,6 +7,7 @@
   import { PALETTES, drawMeter } from "../../ui/draw";
   import { PHONES_ICON } from "../icons";
   import Knob from "./Knob.svelte";
+  import { cfxName } from "../../fx/cfx";
   import type { ChannelState, Ch } from "../../mix/mixer";
 
   let { ch }: { ch: Ch } = $props();
@@ -17,7 +18,8 @@
 
   const view = $derived.by(() => {
     void ui.v;
-    return { cue: mixer.cue[ch], fader: mixer.state[ch].fader, onAir: mixer.onAir(ch) };
+    void amp.fx.v;
+    return { cue: mixer.cue[ch], fader: mixer.state[ch].fader, onAir: mixer.onAir(ch), cfx: cfxName(amp.fx.cfx[ch].type) };
   });
 
   let faderH = $state(0);
@@ -29,7 +31,12 @@
   <span class="mono small deckname">DECK {D}</span>
   <div class="knobs">
     {#each KNOBS as [k, label] (k)}
-      <div class="knobwrap"><Knob get={() => mixer.state[ch][k]} set={(v) => controls.mix(ch, k, v)} color={PALETTES[ch].accent} label="{label} {D}" data={{ ch, knob: k }} /><span class="mono tiny muted">{label}</span></div>
+      <div class="knobwrap"><Knob get={() => mixer.state[ch][k]} set={(v) => controls.mix(ch, k, v)} color={PALETTES[ch].accent} label="{label} {D}" data={{ ch, knob: k }} />
+        {#if k === "filter"}
+          <!-- Smart CFX: tap for the next colour effect; the knob plays it with the filter. -->
+          <button type="button" class="cfxbtn mono tiny" data-cfx={ch} title="color fx: tap for the next one" use:press={() => controls.nextCfx(ch)}>{view.cfx}</button>
+        {:else}<span class="mono tiny muted">{label}</span>{/if}
+      </div>
     {/each}
   </div>
   <button type="button" class="pfl" class:on={view.cue} data-pfl={ch} data-kbd={keyFor(ch, "pfl")} aria-pressed={view.cue} aria-label="cue deck {D} in the headphones" use:press={() => controls.pfl(ch)}>{@html PHONES_ICON}CUE</button>

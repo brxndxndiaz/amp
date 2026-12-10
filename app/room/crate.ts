@@ -18,6 +18,8 @@ export interface CrateTrack {
   dur: number;
   bpm: number;
   key: string;
+  /** A sampler sound, not a track. */
+  kind?: "sample";
 }
 
 export async function listCrate(room: string): Promise<CrateTrack[]> {
@@ -82,7 +84,7 @@ export async function uploadAudio(
   keys: RoomKeys,
   id: string,
   audio: Blob,
-  meta: { name: string; by: string; dur: number; bpm: number; key: string },
+  meta: { name: string; by: string; dur: number; bpm: number; key: string; kind?: "sample" },
   onPart: (sent: number, parts: number) => void
 ): Promise<void> {
   if (audio.size > TRACK_MAX) throw new Error("too big: 20 MB per track");
@@ -131,6 +133,13 @@ export async function* streamAudio(room: string, id: string, waiting?: () => voi
       await new Promise((r) => setTimeout(r, 150));
     }
   }
+}
+
+/** A whole file from the crate (a sampler sound: small, sent in one go or a few parts). */
+export async function downloadWhole(room: string, id: string): Promise<Blob> {
+  const parts: BlobPart[] = [];
+  for await (const p of streamAudio(room, id)) parts.push(p.bytes as BlobPart);
+  return new Blob(parts);
 }
 
 export async function removeTrack(keys: RoomKeys, id: string): Promise<void> {

@@ -17,6 +17,7 @@
   import Social from "./components/Social.svelte";
   import Waves from "./components/Waves.svelte";
   import MixView from "./components/MixView.svelte";
+  import FxPanel from "./components/FxPanel.svelte";
   import Browse from "./components/Browse.svelte";
   import RoomSheet from "./components/RoomSheet.svelte";
   import AccountSheet from "./components/AccountSheet.svelte";
@@ -72,6 +73,7 @@
   <Waves />
   {#each CHANNELS as ch (ch)}<DeckBody {ch} />{/each}
   <MixView />
+  {#if ui.one}<FxPanel />{/if}
   <Browse bind:this={browse} />
   <RoomSheet />
   <AccountSheet />

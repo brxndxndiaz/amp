@@ -24,7 +24,7 @@
       title: ui.deckNote[ch] || (t ? t.name : "no track loaded"),
       hasTrack: !!t, note: !!ui.deckNote[ch],
       bpm: d.grid ? (d.grid.bpm * (1 + d.pitch / 100)).toFixed(1) : "---.-",
-      key, keyColor: keyColor(key) ?? "",
+      key: key && d.keyShift ? `${key} ${d.keyShift > 0 ? "+" : ""}${d.keyShift}` : key, keyColor: keyColor(key) ?? "",
       pitch: `${d.pitch > 0 ? "+" : ""}${d.pitch.toFixed(1)}%`,
       range: d.tempoRange === 50 ? "WIDE" : `±${d.tempoRange}`, wide: d.tempoRange > 8,
       mt: d.masterTempo, air,

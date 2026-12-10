@@ -2,8 +2,10 @@
 
 Two decks and a mixer on your phone, like a pair of CDJs. Open source (AGPL-3.0-or-later).
 
-- **Decks:** play, CUE (hold to preview), jog with JOG MODE (CDJ: the wheel nudges; VINYL: the top scratches, the ring nudges; paused: frame search), tempo ±8%, 1/2/4/8-beat loops, hot cues A–D, SYNC and a phase meter.
-- **Mixer:** HI/MID/LOW with kill, a filter knob, channel faders, crossfader, meters, and headphone CUE per channel with a cue/master mix, level and mono split.
+- **Decks:** play, CUE (hold to preview), jog with JOG MODE (CDJ: the wheel nudges; VINYL: the top scratches, the ring nudges; paused: frame search), tempo ±8/16/50%, MASTER TEMPO, SYNC, GLIDE (a tempo transition over 4 bars) and a phase meter.
+- **Performance pads:** eight per deck, in the eight pad modes of a DDJ: HOT CUE (A–H), BEAT LOOP (1/4 to 32 beats), BEAT JUMP, PAD FX 1 and 2 (an effect while a pad is held), SAMPLER, KEY SHIFT and KEYBOARD. SHIFT clears a hot cue, stops or ejects a sample, or changes the jump size.
+- **Effects:** BEAT FX on either channel or the master (DELAY, ECHO, PING PONG, REVERB, FLANGER, PHASER, FILTER, TRANS, ROLL), timed to the beat, with BEAT ◀ ▶, LEVEL/DEPTH and ON; Smart CFX on each channel's filter knob (FILTER, SPACE, DUB ECHO, NOISE, CRUSH); and an 8-slot sampler that plays into the master.
+- **Mixer:** HI/MID/LOW with kill, a filter (and colour FX) knob, channel faders, crossfader, meters, and headphone CUE per channel with a cue/master mix, level and mono split.
 - **Tracks:** your own, like a USB stick in a CDJ: a whole folder (sub-folders included), single tracks, Dropbox or Google Drive. Tracks stay on the device and are read only to analyse or load them; analyses are remembered on the device (IndexedDB), and Chrome and Edge on a computer reopen your folder next visit. Search by name or folder. In a room, LOAD sends a track to the room so your partner and the listeners hear it. BPM, beat grid and key are found on the phone with [Essentia](https://essentia.upf.edu) (essentia.js, AGPL-3.0).
 - **DJ controllers:** plug one in over USB (Chrome, Edge or Firefox on a computer or an Android phone; iPhone browsers have no Web MIDI). The Pioneer DJ DDJ-400, DDJ-FLX4 and DDJ-200, Numark Party Mix and DJ2GO2 Touch, and Hercules DJControl Inpulse 200 and 300 work straight away; anything else can be taught control by control with LEARN. See "Controllers" below.
 - **Back to back:** open a room, send the DJ link to another DJ and the listen link to everyone else. Each DJ plays one deck on their own phone, both share one mixer, and listeners hear the room 1.5 s behind, in step. Live only: nothing is recorded.
@@ -17,6 +19,7 @@ The ON AIR lamp, split between two DJs: deck A's orange half and deck B's blue h
 - `app/midi/controllers.ts` holds the built-in mappings. Their MIDI numbers (notes, CCs, jog encodings, ticks per turn, which end of the tempo fader sends 0) come from [Mixxx](https://github.com/mixxxdj/mixxx)'s controller mappings (`res/controllers`, GPL-2.0-or-later), which owners of the gear test.
 - `app/midi/midi.ts` connects through Web MIDI, applies the same rules as the screen (in a room only your deck and the shared mixer answer; listeners get no controller), lights the controller's LEDs, and keeps what LEARN teaches on the device, by port name.
 - Faders and knobs use soft takeover: after the screen, SYNC or the other DJ moves a control, the hardware only takes it back when it reaches or crosses that value. While nothing is playing it just sets it.
+- On a DDJ-400 or DDJ-FLX4 the pad mode buttons, every pad mode, the BEAT FX section (SELECT, BEAT ◀ ▶, CH SELECT, LEVEL/DEPTH, ON/OFF) and the sampler pads work as printed on the controller, with their LEDs.
 - Both jogs, on screen and on the controller, go through `app/deck/jog.ts`, so CDJ and VINYL mode, scratching, nudging and frame search behave the same.
 - Sound: amp plays one stereo mix, the headphone mix (`app/mix/mixer.ts`), on the device's audio output. A controller's own headphone socket needs a separate cue signal on outputs 3/4, which amp doesn't send, so headphones go in the phone or computer.
 
@@ -25,12 +28,21 @@ The ON AIR lamp, split between two DJs: deck A's orange half and deck B's blue h
 - A room is an ECDSA P-256 key pair made on the phone that opens it. The room id is a hash of the public key; the DJ link carries the private key in the URL fragment (never sent to a server), the listen link doesn't.
 - Deck and mixer state travel in [TapeDB](https://github.com/tapedb/tapedb) presence (socket memory, no database rows), signed with the room key, so a listener can't take over the room. Every phone plays both decks itself from that state and a shared clock (`/time`).
 - Tracks a DJ adds go into the room's crate in R2 (`/crate/*` in `worker.ts`): readable with the room id, writable only with a request signed by the room key. 20 MB per track, 100 MB per room, deleted 30 days after upload.
+- Effects are part of the shared mixer: BEAT FX, each channel's CFX, held PAD FX and sampler hits reach the other DJ and every listener. A sampler sound goes to the crate (marked as a sample, not listed with the tracks) when a DJ loads it.
 - The code is in `app/room/` (keys, session, crate) and `worker.ts` (the crate routes).
+
+## How the code is laid out
+
+- `app/ui/`: the screen, as Svelte 5 components (`App.svelte`, `Booth.svelte`, `components/`), with touch rules as actions (`actions.ts`) and one animation loop for canvases (`frame.ts`).
+- `app/core/`: `amp.svelte.ts` makes every part and wires them together; `controls.ts` is the one place an action is taken, from the screen, the keyboard or a controller, with the room's rules.
+- `app/deck/` (the deck engine, jog, tempo and SYNC, GLIDE, grid editing, pads), `app/mix/` (the mixer and its insert points), `app/fx/` (effects, Smart CFX, the sampler and the rack that plugs them into the mixer), `app/library/`, `app/analysis/`, `app/room/`, `app/midi/`, `app/input/` (the computer keyboard), `app/audio/` (the audio context and output).
+- Echoes are taps, not feedback loops: a loop in Web Audio adds a render quantum (about 3 ms) each time round, so repeats would drift off the beat. ROLL is an AudioWorklet, exact to the sample, starting on the beat grid.
 
 ## Run it
 
     npm install
-    npm run build      # bundles app/ into public/app.js and public/analysis.js
+    npm run check      # types, Svelte included (svelte-check)
+    npm run build      # Vite bundles app/ into public/app.js and app.css; esbuild the analysis worker
     npx tapedb dev     # http://localhost:8787 (needs .dev.vars, see below)
 
 `.dev.vars` (not committed):

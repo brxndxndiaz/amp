@@ -8,10 +8,16 @@ import { other } from "../state/ui.svelte";
 import { nextRange, sync } from "../deck/tempo";
 import { editGrid, type GridEdit } from "../deck/grid-edit";
 import type { MidiHost } from "../midi/midi";
-import type { Bind, ButtonAction, Target } from "../midi/controllers";
+import type { Bind, ButtonAction, FxAction, Target } from "../midi/controllers";
 import type { ChannelState, Ch } from "../mix/mixer";
 import type { Track } from "../library/track";
 import type { Amp } from "./amp.svelte";
+import { JUMPS, JUMP_SCALES, KEYBOARD, KEY_SHIFTS, LOOP_BEATS, PAD_FX, type PadMode } from "../deck/pads";
+import { serverNow } from "../sync/clock";
+import type { FxType } from "../fx/effects";
+import type { CfxType } from "../fx/cfx";
+import type { FxTarget } from "../fx/rack.svelte";
+import { CFX } from "../fx/cfx";
 
 export class Controls implements MidiHost {
   private hintAt: Partial<Record<Ch, number>> = {};
@@ -125,6 +131,132 @@ export class Controls implements MidiHost {
     });
   }
 
+  // ---------- performance pads ----------
+
+  padMode(ch: Ch): PadMode {
+    return this.amp.ui.padMode[ch];
+  }
+
+  setPadMode(ch: Ch, mode: PadMode): void {
+    if (this.amp.ui.padMode[ch] === mode) return;
+    this.releasePads(ch);
+    this.amp.ui.padMode[ch] = mode;
+    this.done();
+  }
+
+  /**
+   * A pad pressed (down) or let go, in the deck's pad mode or the one a
+   * controller says it's in. SHIFT: clear a hot cue, stop a sample, step the
+   * beat jump size.
+   */
+  pad(ch: Ch, i: number, down: boolean, opts: { mode?: PadMode; shift?: boolean } = {}): void {
+    if (this.amp.listening) return;
+    const mode = opts.mode ?? this.padMode(ch);
+    if (opts.mode && opts.mode !== this.padMode(ch) && down) this.setPadMode(ch, opts.mode);
+    const shift = opts.shift ?? this.amp.ui.shift;
+    if (mode === "sampler") { if (down && this.amp.mixerOpen) this.sample(i, shift); return; }
+    if (mode === "padfx1" || mode === "padfx2") { this.padFx(ch, mode, i, down); return; }
+    if (!down || !this.plays(ch)) return;
+    const d = this.deck(ch);
+    switch (mode) {
+      case "hot": if (shift) d.clearHotCue(i); else d.hotCue(i); break;
+      case "loop": d.toggleLoop(LOOP_BEATS[i]); break;
+      case "jump": {
+        if (shift && i >= 6) { this.stepJump(ch, i === 7 ? 1 : -1); return; }
+        d.beatJump(JUMPS[i] * this.amp.ui.jumpScale[ch]);
+        break;
+      }
+      case "keyshift": void d.setKeyShift(KEY_SHIFTS[i]); break;
+      case "keyboard": {
+        // Hot cue A (or the cue) at this note: from there, playing.
+        void d.setKeyShift(KEYBOARD[i] > 6 ? KEYBOARD[i] - 12 : KEYBOARD[i]);
+        const at = d.hotCues[0] ?? d.cue;
+        d.jump(at);
+        if (!d.playing) d.playPause();
+        break;
+      }
+    }
+    this.done();
+  }
+
+  /** SHIFT + BEAT JUMP pads 7 / 8: smaller or bigger jumps. */
+  stepJump(ch: Ch, dir: -1 | 1): void {
+    const s = this.amp.ui.jumpScale[ch];
+    const i = JUMP_SCALES.indexOf(s);
+    this.amp.ui.jumpScale[ch] = JUMP_SCALES[Math.max(0, Math.min(JUMP_SCALES.length - 1, (i < 0 ? 2 : i) + dir))];
+    this.done();
+  }
+
+  /** KEY SHIFT by semitones (0 is the track's own key). */
+  keyShift(ch: Ch, semitones: number): void {
+    if (this.plays(ch)) void this.deck(ch).setKeyShift(semitones);
+  }
+
+  /** BEAT JUMP by beats, from the screen or a key. */
+  beatJump(ch: Ch, beats: number): void {
+    if (this.plays(ch)) this.deck(ch).beatJump(beats);
+  }
+
+  private padFx(ch: Ch, mode: "padfx1" | "padfx2", i: number, down: boolean): void {
+    if (!this.amp.mixerOpen || (!this.amp.mine(ch) && down)) return;
+    const held = this.amp.fx.held[ch];
+    if (down) this.amp.fx.padFx(ch, { mode, i, preset: PAD_FX[mode][i] }, Math.round(serverNow()));
+    else if (held && held.mode === mode && held.i === i) this.amp.fx.padFx(ch, null);
+    else return;
+    this.amp.fxChanged();
+  }
+
+  /** Let go of anything a deck's pads hold (a pad mode changed). */
+  private releasePads(ch: Ch): void {
+    if (this.amp.fx.held[ch]) { this.amp.fx.padFx(ch, null); this.amp.fxChanged(); }
+  }
+
+  // ---------- sampler ----------
+
+  /** A sampler pad: play the sound (from the start), or with SHIFT stop it. */
+  sample(i: number, stop = false): void {
+    if (!this.amp.mixerOpen) return;
+    const s = this.amp.fx.sampler;
+    // SHIFT on a sound that isn't playing ejects it, as on a DDJ.
+    if (stop && !s.isPlaying(i) && s.slots[i]) { this.amp.samples.clear(i); return; }
+    this.amp.fx.hit(i, stop, Math.round(serverNow()));
+    this.amp.fxChanged();
+  }
+
+  samplerVolume(v: number): void {
+    if (!this.amp.mixerOpen) return;
+    this.amp.fx.setSamplerVolume(v);
+    this.amp.fxChanged();
+  }
+
+  // ---------- BEAT FX ----------
+
+  private fxDo(f: () => void): void {
+    if (!this.amp.mixerOpen) return;
+    f();
+    this.amp.fxChanged();
+  }
+
+  fxSelect(type: FxType): void { this.fxDo(() => this.amp.fx.selectBeat(type)); }
+  /** BEAT FX SELECT (SHIFT: the one before). */
+  fxNext(dir: -1 | 1 = 1): void { this.fxDo(() => this.amp.fx.stepEffect(dir)); }
+  /** BEAT ◀ ▶. */
+  fxBeats(dir: -1 | 1): void { this.fxDo(() => this.amp.fx.stepBeats(dir)); }
+  fxSetBeats(b: number): void { this.fxDo(() => this.amp.fx.setBeats(b)); }
+  fxLevel(v: number): void { this.fxDo(() => this.amp.fx.setLevel(v)); }
+  fxOn(on: boolean = !this.amp.fx.beat.on): void { this.fxDo(() => this.amp.fx.setOn(on)); }
+  fxTarget(t: FxTarget): void { this.fxDo(() => this.amp.fx.setTarget(t)); }
+
+  // ---------- Smart CFX ----------
+
+  cfx(ch: Ch, t: CfxType): void { this.fxDo(() => this.amp.fx.setCfx(ch, t)); }
+
+  /** The channel's CFX button: the next colour effect. */
+  nextCfx(ch: Ch): void {
+    const i = CFX.findIndex((c) => c.type === this.amp.fx.cfx[ch].type);
+    this.cfx(ch, CFX[(i + 1) % CFX.length].type);
+  }
+
   // ---------- tracks ----------
 
   /** LOAD a track onto a deck; a phone shows the deck once it's on. */
@@ -175,6 +307,7 @@ export class Controls implements MidiHost {
 
   value(t: Target, ch?: Ch): number {
     const m = this.amp.mixer;
+    if (t === "fxLevel") return this.amp.fx.beat.level;
     if (t === "tempo") return (this.deck(ch!).pitch / this.deck(ch!).tempoRange) * 8;
     if (t === "xfader") return m.xfader;
     if (t === "phonesMix") return m.phones.mix;
@@ -186,6 +319,7 @@ export class Controls implements MidiHost {
     if (this.amp.listening) return;
     if (t === "tempo") { this.setPitch(ch!, (v / 8) * this.deck(ch!).tempoRange); return; }
     if (t === "phonesMix" || t === "phonesLevel") { this.phones(t === "phonesMix" ? "mix" : "level", v); return; }
+    if (t === "fxLevel") { this.fxLevel(v); return; }
     if (!this.amp.mixerOpen) return;
     this.amp.midiMixerAt = performance.now();
     if (t === "xfader") this.xfader(v);
@@ -203,8 +337,25 @@ export class Controls implements MidiHost {
     return ch ? this.deck(ch).playing : this.amp.deckList.some((d) => d.playing);
   }
 
-  lit(b: Bind, padMode: "hot" | "loop"): boolean {
-    if (b.k === "padmode" || b.k === "touch" || b.k === "wheel" || b.k === "abs") return false;
+  fx(a: FxAction): void {
+    switch (a) {
+      case "next": this.fxNext(1); break;
+      case "prev": this.fxNext(-1); break;
+      case "beatdown": this.fxBeats(-1); break;
+      case "beatup": this.fxBeats(1); break;
+      case "onoff": this.fxOn(); break;
+      case "alloff": this.fxOn(false); break;
+    }
+  }
+
+  fxTargetNow(): FxTarget {
+    return this.amp.fx.beatTarget;
+  }
+
+  lit(b: Bind): boolean {
+    if (b.k === "touch" || b.k === "wheel" || b.k === "abs" || b.k === "fxch") return false;
+    if (b.k === "fx") return b.a === "onoff" && this.amp.fx.beat.on;
+    if (b.k === "padmode") return this.padMode(b.ch) === b.mode;
     const d = this.deck(b.ch);
     switch (b.k) {
       case "button":
@@ -215,7 +366,23 @@ export class Controls implements MidiHost {
         return false;
       case "hot": return d.hotCues[b.i] !== null;
       case "loop": return d.loop?.beats === b.beats;
-      case "pad": return padMode === "hot" ? d.hotCues[b.i] !== null : d.loop?.beats === [1, 2, 4, 8][b.i];
+      case "pad": return this.padLit(b.ch, b.i, b.mode);
+    }
+  }
+
+  /** Is a pad lit (on screen and on a controller)? With `mode`, only while the deck is in that mode. */
+  padLit(ch: Ch, i: number, mode?: PadMode): boolean {
+    const now = this.padMode(ch);
+    if (mode && mode !== now) return false;
+    const d = this.deck(ch), m = mode ?? now;
+    switch (m) {
+      case "hot": return d.hotCues[i] != null;
+      case "loop": return !!d.loop && Math.abs(d.loop.beats - (mode ? LOOP_BEATS[i] : [1, 2, 4, 8][i])) < 1e-6;
+      case "jump": return !!d.grid;
+      case "padfx1": case "padfx2": { const h = this.amp.fx.held[ch]; return !!h && h.mode === m && h.i === i; }
+      case "sampler": return !!this.amp.fx.sampler.slots[i]?.buffer;
+      case "keyshift": return !!d.buf && d.keyShift === KEY_SHIFTS[i];
+      case "keyboard": return !!d.buf;
     }
   }
 

@@ -37,7 +37,7 @@ export function parseRekordbox(xml: string): Map<string, RbTrack> {
     try { file = decodeURIComponent(file); } catch { /* keep as is */ }
     if (!file) continue;
     const size = Number(t.getAttribute("Size")) || undefined;
-    const r: RbTrack = { hot: [null, null, null, null] };
+    const r: RbTrack = { hot: Array<number | null>(8).fill(null) };
     const tempo = t.querySelector("TEMPO");
     if (tempo) {
       const bpm = Number(tempo.getAttribute("Bpm"));
@@ -51,7 +51,7 @@ export function parseRekordbox(xml: string): Map<string, RbTrack> {
       const num = Number(m.getAttribute("Num"));
       const start = Number(m.getAttribute("Start"));
       if (!Number.isFinite(start)) continue;
-      if (num >= 0 && num < 4) r.hot[num] = start;
+      if (num >= 0 && num < 8) r.hot[num] = start;
       else if (num === -1 && r.cue === undefined) r.cue = start;
     }
     if (r.bpm === undefined && r.cue === undefined && !r.hot.some((h) => h !== null) && !r.key) continue;

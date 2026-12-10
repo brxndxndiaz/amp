@@ -5,6 +5,7 @@
  * change, `bump()` tells every view that shows them to read them again.
  */
 import type { Ch } from "../mix/mixer";
+import type { PadMode } from "../deck/pads";
 
 export type Tab = "DECK" | "MIX" | "BROWSE";
 /**
@@ -44,6 +45,14 @@ export class Ui {
   browseNote = $state("");
   /** DJs: the line over the waveforms to say something in the room's chat. */
   djSay = $state(false);
+  /** Each deck's pad mode (the screen's pads and a controller's follow the same one). */
+  padMode = $state<Record<Ch, PadMode>>({ a: "hot", b: "hot" });
+  /** BEAT JUMP size per deck, times the pads' 1, 2, 4, 8 beats. */
+  jumpScale = $state<Record<Ch, number>>({ a: 1, b: 1 });
+  /** The deck whose pad mode menu is open. */
+  padMenu = $state<Ch | null>(null);
+  /** SHIFT held on screen: pads clear, stop or step instead. */
+  shift = $state(false);
   /** The track picked with the arrow keys in BROWSE. */
   picked = $state("");
   /** Fingers on a shared mixer control: updates from the partner wait. */

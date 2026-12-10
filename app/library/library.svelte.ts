@@ -13,6 +13,7 @@ import { parseRekordbox, rbKey, type RbTrack } from "./rekordbox";
 import { driveFetch } from "../sources/gdrive";
 import type { PickedFile } from "../sources/dropbox";
 import type { FittedGrid } from "../analysis/types";
+import { HOT_CUES } from "../deck/engine";
 import { durationOf, fileName, isCrate, keyRank, label, limiter, rowBpm, rowKey, type Track } from "./track";
 
 /** What the library needs from the rest of amp. */
@@ -171,7 +172,7 @@ export class Library {
     if (tags.cover && !t.cover) t.cover = await thumbnail(tags.cover);
     // Hot cues set in Serato come with the track onto amp's pads, unless you've set your own here.
     if (tags.hotCues && !hasHotCues(t)) {
-      const hot: (number | null)[] = [null, null, null, null];
+      const hot: (number | null)[] = Array<number | null>(HOT_CUES).fill(null);
       for (const c of tags.hotCues) if (c.pad < hot.length) hot[c.pad] = c.at;
       if (hot.some((h) => h !== null)) { t.hot = hot; this.host.cuesFound(t); }
     }

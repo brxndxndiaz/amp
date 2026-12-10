@@ -70,8 +70,9 @@ export class CrateSync {
     if (!keys || this.host.session()?.role !== "dj") return;
     let tracks: CrateTrack[];
     try { tracks = await listCrate(keys.id); } catch { return; }
-    const ids = new Set(tracks.map((c) => "c:" + c.id));
+    const ids = new Set(tracks.filter((c) => c.kind !== "sample").map((c) => "c:" + c.id));
     for (const c of tracks) {
+      if (c.kind === "sample") continue; // the sampler's, not a track
       const t = lib.find("c:" + c.id);
       if (t) { t.crate = c; continue; }
       lib.tracks.push({ id: "c:" + c.id, name: c.name, source: "in the room", buffer: null, analysis: null, status: "", crate: c });

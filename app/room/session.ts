@@ -25,6 +25,7 @@ import { createClient } from "@tapedb/tapedb";
 import schema from "../../tapedb.schema";
 import type { Deck, Loop } from "../deck/engine";
 import type { Ch, ChannelState, Mixer } from "../mix/mixer";
+import type { FxSnap } from "../fx/rack.svelte";
 import { serverNow, startClock } from "../sync/clock";
 import { AMP_WORKSPACE_ID } from "../sync/workspace";
 import { open, sign, verifierFor, type RoomKeys, type Signed } from "./keys";
@@ -48,6 +49,8 @@ export interface DeckSnap {
   pitch: number;
   /** MASTER TEMPO (key lock): every phone plays the deck the same way. Absent from older phones. */
   mt?: boolean;
+  /** KEY SHIFT, semitones. Absent from older phones. */
+  key?: number;
   cue: number;
   hot: (number | null)[];
   loop: Loop | null;
@@ -59,6 +62,8 @@ export interface MixSnap {
   a: ChannelState;
   b: ChannelState;
   x: number;
+  /** Effects: BEAT FX, Smart CFX, held PAD FX and the sampler (app/fx/rack.svelte.ts). Absent from older phones. */
+  fx?: FxSnap;
 }
 
 /**
@@ -122,6 +127,9 @@ export interface SessionHost {
   changed(): void;
   /** The crate changed somewhere: list it again. */
   crateChanged(): void;
+  /** The effects as this phone has them, and the room's, to take (`now`: server time, ms, as heard here). */
+  fxSnapshot?(): FxSnap;
+  applyFx?(fx: FxSnap, now: number): void;
   /** Someone said something (yourself included). */
   chat?(line: ChatLine): void;
   /** Someone reacted. */
@@ -400,6 +408,7 @@ export class RoomSession {
       playing: d.playing,
       pitch: d.pitch,
       mt: d.masterTempo,
+      key: d.keyShift,
       cue: d.cue,
       hot: [...d.hotCues],
       loop: d.loop ? { ...d.loop } : null,
@@ -425,7 +434,8 @@ export class RoomSession {
     // it once with time 1, so any real touch from anyone is newer.
     if (this.mixDirty || !this.mixSigned) {
       const m = this.host.mixer;
-      const snap: MixSnap = { at: this.mixMine || 1, a: { ...m.state.a }, b: { ...m.state.b }, x: m.xfader };
+      const fx = this.host.fxSnapshot?.();
+      const snap: MixSnap = { at: this.mixMine || 1, a: { ...m.state.a }, b: { ...m.state.b }, x: m.xfader, ...(fx ? { fx } : {}) };
       if (!this.mixLatest || snap.at >= this.mixLatest.at) {
         this.mixLatest = snap;
         this.mixSigned = await sign(key, snap);
@@ -549,10 +559,10 @@ export class RoomSession {
     if (this.host.touchingMixer()) return; // a finger on it here: this phone's touch is the newest
     this.mixLatest = mix;
     this.mixSigned = signed;
-    if (mix.at > this.mixMine) this.applyMix(mix);
+    if (mix.at > this.mixMine) this.applyMix(mix, serverNow());
   }
 
-  private applyMix(mix: MixSnap): void {
+  private applyMix(mix: MixSnap, now: number): void {
     const m = this.host.mixer;
     for (const ch of ["a", "b"] as Ch[]) {
       for (const k of ["hi", "mid", "low", "filter", "fader"] as const) {
@@ -561,6 +571,7 @@ export class RoomSession {
       }
     }
     if (typeof mix.x === "number" && mix.x !== m.xfader) m.setX(mix.x);
+    if (mix.fx) this.host.applyFx?.(mix.fx, now);
     this.host.changed();
   }
 
@@ -596,7 +607,7 @@ export class RoomSession {
     pos = Math.max(0, Math.min(d.duration, pos));
     const atEnd = snap.speed > 0 && pos >= d.duration;
     if (typeof snap.mt === "boolean" && snap.mt !== d.masterTempo) void d.setMasterTempo(snap.mt);
-    d.follow({ pos, speed: atEnd ? 0 : snap.speed, playing: atEnd ? false : snap.playing, pitch: snap.pitch, cue: snap.cue, hot: snap.hot ?? [], loop: snap.loop });
+    d.follow({ pos, speed: atEnd ? 0 : snap.speed, playing: atEnd ? false : snap.playing, pitch: snap.pitch, cue: snap.cue, hot: snap.hot ?? [], loop: snap.loop, key: snap.key });
   }
 
   /** Followers: apply what is due and correct drift. */
@@ -616,7 +627,7 @@ export class RoomSession {
       }
       let mix: MixSnap | null = null;
       while (this.mixQueue.length && this.mixQueue[0].at <= t) mix = this.mixQueue.shift()!;
-      if (mix) this.applyMix(mix);
+      if (mix) this.applyMix(mix, t);
       return;
     }
     for (const ch of ["a", "b"] as Ch[]) {
@@ -638,7 +649,7 @@ export class RoomSession {
     if (this.mixQueue.length && this.mixQueue[0].at <= t) {
       let mix: MixSnap | null = null;
       while (this.mixQueue.length && this.mixQueue[0].at <= t) mix = this.mixQueue.shift()!;
-      if (mix) this.applyMix(mix);
+      if (mix) this.applyMix(mix, t);
     }
   }
 

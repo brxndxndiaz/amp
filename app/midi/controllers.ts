@@ -1,4 +1,6 @@
 import type { WheelPart } from "../deck/jog";
+import type { PadMode } from "../deck/pads";
+import type { FxTarget } from "../fx/rack.svelte";
 /**
  * Built-in mappings for DJ controllers, by the MIDI messages each one sends.
  *
@@ -19,16 +21,25 @@ import type { WheelPart } from "../deck/jog";
  */
 import type { Ch } from "../mix/mixer";
 
-export type Target = "tempo" | "fader" | "hi" | "mid" | "low" | "filter" | "xfader" | "phonesMix" | "phonesLevel";
+export type Target = "tempo" | "fader" | "hi" | "mid" | "low" | "filter" | "xfader" | "phonesMix" | "phonesLevel" | "fxLevel";
+/** The BEAT FX section's buttons. */
+export type FxAction = "next" | "prev" | "beatdown" | "beatup" | "onoff" | "alloff";
 export type ButtonAction = "play" | "cue" | "sync" | "pfl" | "vinyl";
 
 export type Bind =
   | { k: "button"; b: ButtonAction; ch: Ch }
   | { k: "hot"; i: number; ch: Ch }
   | { k: "loop"; beats: number; ch: Ch }
-  /** A pad that follows the deck's pad mode (hot cues or loops). */
-  | { k: "pad"; i: number; ch: Ch }
-  | { k: "padmode"; mode: "hot" | "loop"; ch: Ch }
+  /**
+   * A performance pad. With `mode`, the controller says which pad mode it's in (a
+   * Pioneer DDJ sends each mode's pads as different notes); without, the pad
+   * follows the deck's pad mode. `shift`: pressed with SHIFT.
+   */
+  | { k: "pad"; i: number; ch: Ch; mode?: PadMode; shift?: boolean }
+  | { k: "padmode"; mode: PadMode; ch: Ch }
+  | { k: "fx"; a: FxAction }
+  /** BEAT FX CH SELECT: on for this target (a channel or the master); off for a channel puts it back on the master. */
+  | { k: "fxch"; t: FxTarget }
   | { k: "touch"; ch: Ch }
   /** A jog turn: by the top (touched), the ring, or either (decided by touch). */
   | { k: "wheel"; part: WheelPart | "any"; ch: Ch }
@@ -52,6 +63,46 @@ export interface Controller {
 
 const decks: [Ch, number][] = [["a", 0], ["b", 1]];
 const each = (f: (ch: Ch, n: number) => [number, number, Bind][]) => decks.flatMap(([ch, n]) => f(ch, n));
+
+/**
+ * The pads of a Pioneer DDJ (Mixxx: Pioneer-DDJ-400, Pioneer-DDJ-FLX4): each pad
+ * mode sends its pads as its own eight notes, 0x97 for deck 1 and 0x99 for deck 2
+ * (+1 with SHIFT). A mode button's SHIFT layer is the mode 0x40 notes higher.
+ */
+const PIONEER_PADS: [PadMode, number, number][] = [
+  // mode, pads' first note, mode button's note
+  ["hot", 0x00, 0x1b], ["padfx1", 0x10, 0x1e], ["jump", 0x20, 0x20], ["sampler", 0x30, 0x22],
+  ["keyboard", 0x40, 0x69], ["padfx2", 0x50, 0x6b], ["loop", 0x60, 0x6d], ["keyshift", 0x70, 0x6f],
+];
+
+const pioneerPads = (): Controller["binds"] => each((ch, n) => PIONEER_PADS.flatMap(([mode, first, button]): [number, number, Bind][] => [
+  [0x90 + n, button, { k: "padmode", mode, ch }],
+  ...[0, 1, 2, 3, 4, 5, 6, 7].flatMap((i): [number, number, Bind][] => [
+    [0x97 + 2 * n, first + i, { k: "pad", i, ch, mode }],
+    [0x98 + 2 * n, first + i, { k: "pad", i, ch, mode, shift: true }],
+  ]),
+]));
+
+/**
+ * The BEAT FX section (Mixxx: Pioneer-DDJ-400 and -FLX4): SELECT (SHIFT: back),
+ * BEAT ◀ ▶, CH SELECT, LEVEL/DEPTH and ON/OFF (SHIFT: all off). The FLX4 sends
+ * CH 2 and ON/OFF on MIDI channel 6 as well; the DDJ-400 has a MASTER position.
+ */
+const pioneerFx = (): Controller["binds"] => [
+  [0x94, 0x63, { k: "fx", a: "next" }],
+  [0x94, 0x64, { k: "fx", a: "prev" }],
+  [0x94, 0x4a, { k: "fx", a: "beatdown" }],
+  [0x94, 0x4b, { k: "fx", a: "beatup" }],
+  [0x94, 0x47, { k: "fx", a: "onoff" }],
+  [0x95, 0x47, { k: "fx", a: "onoff" }],
+  [0x94, 0x43, { k: "fx", a: "alloff" }],
+  [0x95, 0x43, { k: "fx", a: "alloff" }],
+  [0x94, 0x10, { k: "fxch", t: "a" }],
+  [0x94, 0x11, { k: "fxch", t: "b" }],
+  [0x95, 0x11, { k: "fxch", t: "b" }],
+  [0x94, 0x14, { k: "fxch", t: "master" }],
+  [0xb4, 0x02, { k: "abs", t: "fxLevel", bits: "7" }],
+];
 
 /** Pioneer DJ DDJ-400 and DDJ-FLX4: the same messages for everything amp has (Mixxx: Pioneer-DDJ-400, Pioneer-DDJ-FLX4). */
 const pioneer = (headphones: boolean): Controller["binds"] => [
@@ -81,9 +132,9 @@ const pioneer = (headphones: boolean): Controller["binds"] => [
     [0xb0 + n, 0x2f, { k: "abs", t: "low", ch, bits: "lsb" }],
     [0xb6, 0x17 + n, { k: "abs", t: "filter", ch, bits: "msb" }],
     [0xb6, 0x37 + n, { k: "abs", t: "filter", ch, bits: "lsb" }],
-    // Pads in HOT CUE mode: A-D are the first four.
-    ...[0, 1, 2, 3].map((i): [number, number, Bind] => [0x97 + 2 * n, i, { k: "hot", i, ch }]),
   ]),
+  ...pioneerPads(),
+  ...pioneerFx(),
   [0xb6, 0x1f, { k: "abs", t: "xfader", bits: "msb" }],
   [0xb6, 0x3f, { k: "abs", t: "xfader", bits: "lsb" }],
   ...(headphones ? ([

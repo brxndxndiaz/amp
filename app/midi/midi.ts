@@ -17,12 +17,22 @@
  */
 import type { Ch } from "../mix/mixer";
 import type { Jog } from "../deck/jog";
-import { controllerFor, type Bind, type ButtonAction, type Controller, type Target } from "./controllers";
+import { controllerFor, type Bind, type ButtonAction, type Controller, type FxAction, type Target } from "./controllers";
+import { PAD_MODES, type PadMode } from "../deck/pads";
+import type { FxTarget } from "../fx/rack.svelte";
 
 export interface MidiHost {
   press(ch: Ch, b: ButtonAction, down: boolean): void;
   hot(ch: Ch, i: number): void;
   loop(ch: Ch, beats: number): void;
+  /** A performance pad pressed or let go, in a pad mode (the deck's own, unless the controller says). */
+  pad(ch: Ch, i: number, down: boolean, opts: { mode?: PadMode; shift?: boolean }): void;
+  padMode(ch: Ch): PadMode;
+  setPadMode(ch: Ch, mode: PadMode): void;
+  /** The BEAT FX section. */
+  fx(a: FxAction): void;
+  fxTarget(t: FxTarget): void;
+  fxTargetNow(): FxTarget;
   jog(ch: Ch): Jog;
   /** The control's value in amp's own units. */
   value(t: Target, ch?: Ch): number;
@@ -33,7 +43,7 @@ export interface MidiHost {
   /** Is anything (or this deck) playing? */
   live(ch?: Ch): boolean;
   /** LED state for a bound control. */
-  lit(b: Bind, padMode: "hot" | "loop"): boolean;
+  lit(b: Bind): boolean;
   /** Devices or status changed. */
   changed(): void;
   /** A short note on a deck (a fader waiting to be picked up). */
@@ -51,6 +61,9 @@ export const LEARN_ROWS: LearnRow[] = (["a", "b"] as Ch[]).flatMap((ch): LearnRo
     { key: `vinyl:${ch}`, label: `${D} VINYL`, bind: { k: "button", b: "vinyl", ch } },
     ...[0, 1, 2, 3].map((i): LearnRow => ({ key: `hot${i}:${ch}`, label: `${D} HOT CUE ${"ABCD"[i]}`, bind: { k: "hot", i, ch } })),
     ...[1, 2, 4, 8].map((beats): LearnRow => ({ key: `loop${beats}:${ch}`, label: `${D} LOOP ${beats}`, bind: { k: "loop", beats, ch } })),
+    // Pads that follow the deck's pad mode (chosen on screen, or with the mode rows below).
+    ...[0, 1, 2, 3, 4, 5, 6, 7].map((i): LearnRow => ({ key: `pad${i}:${ch}`, label: `${D} PAD ${i + 1}`, bind: { k: "pad", i, ch } })),
+    ...PAD_MODES.map((m): LearnRow => ({ key: `mode-${m.mode}:${ch}`, label: `${D} ${m.name} MODE`, bind: { k: "padmode", mode: m.mode, ch } })),
     { key: `touch:${ch}`, label: `${D} JOG TOUCH`, bind: { k: "touch", ch } },
     { key: `jog:${ch}`, label: `${D} JOG`, bind: { k: "wheel", part: "any", ch }, jog: true },
     { key: `ring:${ch}`, label: `${D} JOG RING`, bind: { k: "wheel", part: "ring", ch }, jog: true },
@@ -66,6 +79,11 @@ export const LEARN_ROWS: LearnRow[] = (["a", "b"] as Ch[]).flatMap((ch): LearnRo
   { key: "xfader", label: "CROSSFADER", bind: { k: "abs", t: "xfader", bits: "7" } },
   { key: "phonesMix", label: "PHONES CUE · MST", bind: { k: "abs", t: "phonesMix", bits: "7" } },
   { key: "phonesLevel", label: "PHONES LEVEL", bind: { k: "abs", t: "phonesLevel", bits: "7" } },
+  { key: "fx-onoff", label: "BEAT FX ON/OFF", bind: { k: "fx", a: "onoff" } },
+  { key: "fx-next", label: "BEAT FX SELECT", bind: { k: "fx", a: "next" } },
+  { key: "fx-beatdown", label: "BEAT FX ◀", bind: { k: "fx", a: "beatdown" } },
+  { key: "fx-beatup", label: "BEAT FX ▶", bind: { k: "fx", a: "beatup" } },
+  { key: "fxLevel", label: "BEAT FX LEVEL/DEPTH", bind: { k: "abs", t: "fxLevel", bits: "7" } },
 ]);
 
 /** What LEARN keeps for a port. */
@@ -92,7 +110,7 @@ const centred = (v: number, dead: number) => { const x = Math.max(-1, Math.min(1
 function toAmp(t: Target, v: number): number {
   switch (t) {
     case "tempo": { let pct = (v * 2 - 1) * 8; if (Math.abs(pct) < 0.15) pct = 0; return Math.round(pct * 10) / 10; }
-    case "fader": return v;
+    case "fader": case "fxLevel": return v;
     case "xfader": return centred(v, 0.04);
     case "phonesLevel": return v * 2 - 1;
     default: return centred(v, 0.03); // EQ, filter, headphone mix: centre detent
@@ -101,7 +119,7 @@ function toAmp(t: Target, v: number): number {
 function fromAmp(t: Target, x: number): number {
   switch (t) {
     case "tempo": return (x / 8 + 1) / 2;
-    case "fader": return x;
+    case "fader": case "fxLevel": return x;
     default: return (x + 1) / 2;
   }
 }
@@ -120,7 +138,6 @@ export class Midi {
   private access: MIDIAccess | null = null;
   private binds = new Map<string, Map<number, Bind>>();
   private touchHeld = new Map<string, Record<Ch, boolean>>();
-  private padMode = new Map<string, Record<Ch, "hot" | "loop">>();
   private msb = new Map<string, number>();
   private msbTimer = new Map<string, number>();
   private takeover = new Map<string, { picked: boolean; lastHw?: number; lastSet?: number }>();
@@ -194,7 +211,6 @@ export class Midi {
     }
     this.binds.set(d.name, m);
     if (!this.touchHeld.has(d.name)) this.touchHeld.set(d.name, { a: false, b: false });
-    if (!this.padMode.has(d.name)) this.padMode.set(d.name, { a: "hot", b: "hot" });
   }
 
   private device(name: string): Device | undefined {
@@ -230,12 +246,21 @@ export class Midi {
       case "hot": if (down && h.plays(b.ch)) h.hot(b.ch, b.i); return;
       case "loop": if (down && h.plays(b.ch)) h.loop(b.ch, b.beats); return;
       case "pad": {
-        if (!down || !h.plays(b.ch)) return;
-        if (this.padMode.get(dev.name)![b.ch] === "hot") h.hot(b.ch, b.i);
-        else h.loop(b.ch, [1, 2, 4, 8][b.i]);
+        // A four-pad controller that only follows the mode: hot cues A–D, or loops of 1, 2, 4 and 8 beats.
+        const mode = b.mode ?? h.padMode(b.ch);
+        if (!b.mode && mode === "hot") { if (down && h.plays(b.ch)) h.hot(b.ch, b.i); return; }
+        if (!b.mode && mode === "loop" && dev.known) { if (down && h.plays(b.ch)) h.loop(b.ch, [1, 2, 4, 8][b.i]); return; }
+        h.pad(b.ch, b.i, down, { mode: b.mode, shift: b.shift });
         return;
       }
-      case "padmode": if (down) { this.padMode.get(dev.name)![b.ch] = b.mode; this.host.changed(); } return;
+      case "padmode": if (down) h.setPadMode(b.ch, b.mode); return;
+      case "fx": if (down) h.fx(b.a); return;
+      case "fxch": {
+        // A lever: the position it moves to says "on"; the one it leaves says "off".
+        if (down) h.fxTarget(b.t);
+        else if (b.t !== "master" && h.fxTargetNow() === b.t) h.fxTarget("master");
+        return;
+      }
       case "touch": {
         this.touchHeld.get(dev.name)![b.ch] = down;
         if (h.plays(b.ch) || !down) h.jog(b.ch).touchTop(down, dev.known?.vinylTop || undefined);
@@ -305,11 +330,10 @@ export class Midi {
   updateLeds(): void {
     for (const d of this.devices) {
       if (!d.output || !d.known) continue;
-      const modes = this.padMode.get(d.name)!;
       for (const [s, n, b] of d.known.binds) {
-        if (b.k !== "button" && b.k !== "hot" && b.k !== "loop" && b.k !== "pad" && b.k !== "padmode") continue;
+        if (b.k !== "button" && b.k !== "hot" && b.k !== "loop" && b.k !== "pad" && b.k !== "padmode" && !(b.k === "fx" && b.a === "onoff")) continue;
         if ((s & 0xf0) !== 0x90) continue;
-        const on = b.k === "padmode" ? modes[b.ch] === b.mode : this.host.lit(b, modes[b.ch]);
+        const on = this.host.lit(b);
         const val = on ? 0x7f : d.known.ledOff;
         const key = `${d.name}|${s}:${n}`;
         if (this.leds.get(key) === val) continue;
@@ -361,7 +385,9 @@ export class Midi {
     for (const b of m.values()) {
       const row = LEARN_ROWS.find((r) => sameBind(r.bind, b));
       if (row) out.add(row.key);
-      if (b.k === "pad") { out.add(`hot${b.i}:${b.ch}`); out.add(`loop${[1, 2, 4, 8][b.i]}:${b.ch}`); }
+      if (b.k === "pad" && b.mode && !b.shift) out.add(`pad${b.i}:${b.ch}`);
+      if (b.k === "pad" && (!b.mode || b.mode === "hot") && b.i < 4) out.add(`hot${b.i}:${b.ch}`);
+      if (b.k === "pad" && (!b.mode || b.mode === "loop")) { const beats = [1, 2, 4, 8][b.i - (b.mode ? 2 : 0)]; if (beats) out.add(`loop${beats}:${b.ch}`); }
       if (b.k === "wheel" && (b.part === "top" || b.part === "scratch")) out.add(`jog:${b.ch}`);
     }
     return out;
@@ -453,6 +479,9 @@ function sameBind(a: Bind, b: Bind): boolean {
     case "hot": return b.k === "hot" && a.i === b.i && a.ch === b.ch;
     case "loop": return b.k === "loop" && a.beats === b.beats && a.ch === b.ch;
     case "touch": return b.k === "touch" && a.ch === b.ch;
+    case "pad": return b.k === "pad" && a.i === b.i && a.ch === b.ch && !b.mode;
+    case "padmode": return b.k === "padmode" && a.mode === b.mode && a.ch === b.ch;
+    case "fx": return b.k === "fx" && a.a === b.a;
     case "wheel": return b.k === "wheel" && a.ch === b.ch && (a.part === b.part || (a.part === "any" && b.part === "top"));
     case "abs": return b.k === "abs" && a.t === b.t && a.ch === b.ch;
     default: return false;

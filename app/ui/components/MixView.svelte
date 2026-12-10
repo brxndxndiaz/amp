@@ -6,6 +6,7 @@
   import { PHONES_ICON } from "../icons";
   import Knob from "./Knob.svelte";
   import Strip from "./Strip.svelte";
+  import FxPanel from "./FxPanel.svelte";
 
   const amp = useAmp();
   const { ui, mixer, controls } = amp;
@@ -45,4 +46,6 @@
     <div class="row"><span class="mono small a">A</span><span class="mono tiny muted">CROSSFADER</span><span class="mono small b">B</span></div>
     <div class="xfader" id="xfader" aria-label="crossfader" bind:clientWidth={xW} use:drag={xfader}><span class="track"></span><span class="zero"></span><span class="knob3" style:left="{12 + ((view.x + 1) / 2) * (xW - 24) - 13}px"></span></div>
   </div>
+  <!-- One screen (a laptop) has the effects in their own place, between the decks' heads. -->
+  {#if !ui.one}<FxPanel />{/if}
 </section>

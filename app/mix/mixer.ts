@@ -9,7 +9,12 @@
  * sets the volume, and MONO SPLIT puts cue in the left ear and master in the right.
  * A phone has one output (the headphones), so `output` is the headphone mix: with
  * nothing cued and MIX in the middle it is simply the master.
+ *
+ * Effects plug in at insert points (app/fx): one per channel after the EQ and
+ * filter (before CUE and the fader, so a DJ hears them in the headphones too), and
+ * one on the master after the crossfader. The sampler plays into the master bus.
  */
+export interface Insert { input: AudioNode; output: AudioNode }
 export type Ch = "a" | "b";
 
 export interface ChannelState {
@@ -25,6 +30,8 @@ export interface PhonesState {
 }
 
 export class Mixer {
+  /** Everything heard: both channels after the crossfader, and the sampler. */
+  readonly masterIn: GainNode;
   readonly master: GainNode;
   /** What the phone plays: the headphone mix. */
   readonly output: AudioNode;
@@ -36,11 +43,15 @@ export class Mixer {
   readonly phones: PhonesState = { mix: 0, level: 0.8, split: false };
   /** -1 all A .. +1 all B. */
   xfader = 0;
-  private nodes: Record<Ch, { low: BiquadFilterNode; mid: BiquadFilterNode; hi: BiquadFilterNode; lp: BiquadFilterNode; hp: BiquadFilterNode; pfl: GainNode; fader: GainNode; x: GainNode; meter: AnalyserNode }>;
+  /** A channel's knobs moved (color FX follow the filter knob). */
+  onChannel: ((ch: Ch, s: ChannelState) => void) | null = null;
+  private nodes: Record<Ch, { low: BiquadFilterNode; mid: BiquadFilterNode; hi: BiquadFilterNode; lp: BiquadFilterNode; hp: BiquadFilterNode; post: GainNode; pfl: GainNode; fader: GainNode; x: GainNode; meter: AnalyserNode }>;
   private hp: { cueStereo: GainNode; masterStereo: GainNode; cueSplit: GainNode; masterSplit: GainNode; level: GainNode };
 
   constructor(readonly ctx: AudioContext, inputs: Record<Ch, AudioNode>) {
+    this.masterIn = ctx.createGain();
     this.master = ctx.createGain();
+    this.masterIn.connect(this.master);
     const cueBus = ctx.createGain();
     const make = (ch: Ch) => {
       const low = ctx.createBiquadFilter(); low.type = "lowshelf"; low.frequency.value = 200;
@@ -48,16 +59,18 @@ export class Mixer {
       const hi = ctx.createBiquadFilter(); hi.type = "highshelf"; hi.frequency.value = 4000;
       const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 22000;
       const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 10;
+      const post = ctx.createGain(); // after the channel's effects
       const pfl = ctx.createGain(); pfl.gain.value = 0;
       const fader = ctx.createGain();
       const x = ctx.createGain();
       const meter = ctx.createAnalyser(); meter.fftSize = 1024;
       inputs[ch].connect(low).connect(mid).connect(hi).connect(lp).connect(hp);
-      hp.connect(pfl).connect(cueBus); // CUE: after EQ and filter, before the fader
-      hp.connect(fader);
+      hp.connect(post); // until effects are plugged in
+      post.connect(pfl).connect(cueBus); // CUE: after EQ, filter and effects, before the fader
+      post.connect(fader);
       fader.connect(meter);
-      fader.connect(x).connect(this.master);
-      return { low, mid, hi, lp, hp, pfl, fader, x, meter };
+      fader.connect(x).connect(this.masterIn);
+      return { low, mid, hi, lp, hp, post, pfl, fader, x, meter };
     };
     this.nodes = { a: make("a"), b: make("b") };
 
@@ -83,6 +96,19 @@ export class Mixer {
     this.apply("b");
     this.applyX();
     this.applyPhones();
+  }
+
+  /** Plug effects in on a channel, in this order, after its EQ and filter. */
+  insert(ch: Ch, chain: Insert[]): void {
+    const n = this.nodes[ch];
+    n.hp.disconnect();
+    wire(n.hp, chain, n.post);
+  }
+
+  /** Plug effects in on the master, after the crossfader and the sampler. */
+  insertMaster(chain: Insert[]): void {
+    this.masterIn.disconnect();
+    wire(this.masterIn, chain, this.master);
   }
 
   set(ch: Ch, key: keyof ChannelState, value: number): void {
@@ -116,6 +142,11 @@ export class Mixer {
     return this.state[ch].fader > 0.02 && this.xGain(ch) > 0.02;
   }
 
+  /** How loud a channel is in the master, 0..1 (its fader and the crossfader). */
+  audible(ch: Ch): number {
+    return Math.pow(this.state[ch].fader, 2) * this.xGain(ch);
+  }
+
   /** 0..1 peak level after the channel fader. */
   level(ch: Ch): number {
     const m = this.nodes[ch].meter;
@@ -134,9 +165,10 @@ export class Mixer {
     n.mid.gain.setTargetAtTime(db(s.mid), t, 0.01);
     n.hi.gain.setTargetAtTime(db(s.hi), t, 0.01);
     // Filter: one knob, a small dead zone in the middle.
-    const f = Math.abs(s.filter) < 0.04 ? 0 : s.filter;
-    n.lp.frequency.setTargetAtTime(f < 0 ? 20000 * Math.pow(150 / 20000, -f) : 22000, t, 0.01);
-    n.hp.frequency.setTargetAtTime(f > 0 ? 10 * Math.pow(8000 / 10, f) : 10, t, 0.01);
+    const f = filterCutoffs(s.filter);
+    n.lp.frequency.setTargetAtTime(f.lp, t, 0.01);
+    n.hp.frequency.setTargetAtTime(f.hp, t, 0.01);
+    this.onChannel?.(ch, s);
     // Faders feel right with a curve, like a real channel fader.
     n.fader.gain.setTargetAtTime(Math.pow(s.fader, 2), t, 0.01);
   }
@@ -166,6 +198,18 @@ export class Mixer {
     h.masterSplit.gain.setTargetAtTime(p.split ? master : 0, t, 0.01);
     h.level.gain.setTargetAtTime(Math.pow((p.level + 1) / 2, 2) * 1.25, t, 0.01);
   }
+}
+
+function wire(from: AudioNode, chain: Insert[], to: AudioNode): void {
+  let at = from;
+  for (const c of chain) { at.connect(c.input); at = c.output; }
+  at.connect(to);
+}
+
+/** The filter knob (-1 low pass .. 0 off .. +1 high pass): the two cutoffs, with a small dead zone in the middle. */
+export function filterCutoffs(filter: number): { lp: number; hp: number } {
+  const f = Math.abs(filter) < 0.04 ? 0 : filter;
+  return { lp: f < 0 ? 20000 * Math.pow(150 / 20000, -f) : 22000, hp: f > 0 ? 10 * Math.pow(8000 / 10, f) : 10 };
 }
 
 function clamp(v: number, lo: number, hi: number): number {

@@ -25,6 +25,9 @@ export interface Loop {
 }
 
 const FADE = 0.004;
+/** Hot cues per deck: the eight pads of a DDJ or CDJ. */
+export const HOT_CUES = 8;
+const noCues = () => Array<number | null>(HOT_CUES).fill(null);
 /** Seconds of track per platter turn: a record at 33 1/3 rpm. */
 export const SECONDS_PER_TURN = 1.8;
 /** CDJs search in frames of 1/75 s, as on a CD. */
@@ -105,7 +108,9 @@ export class Deck {
   /** Jog bend, as a fraction of the speed (0.1 = 10% faster for now). */
   private bend = 0;
   cue = 0;
-  hotCues: (number | null)[] = [null, null, null, null];
+  hotCues: (number | null)[] = noCues();
+  /** KEY SHIFT: semitones up or down, whatever the tempo (through the same pitch shifter as MASTER TEMPO). */
+  keyShift = 0;
   loop: Loop | null = null;
 
   /** CUE held while paused at the cue point: plays until let go. */
@@ -148,13 +153,14 @@ export class Deck {
    * playing up to 1% faster or slower for a moment, so they are neither heard
    * as a jump nor left as a flam between the decks.
    */
-  follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null }): void {
+  follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null; key?: number }): void {
     if (!this.buf) return;
     this.pitch = Math.max(-50, Math.min(50, f.pitch));
     while (Math.abs(this.pitch) > this.tempoRange && this.tempoRange < 50) this.tempoRange = this.tempoRange === 8 ? 16 : 50;
     this.bend = 0;
     this.cue = f.cue;
-    this.hotCues = [0, 1, 2, 3].map((i) => (typeof f.hot[i] === "number" ? f.hot[i] : null));
+    this.hotCues = noCues().map((_, i) => (typeof f.hot[i] === "number" ? f.hot[i] : null));
+    if (typeof f.key === "number" && f.key !== this.keyShift) void this.setKeyShift(f.key);
     this.previewing = false;
     this.scratching = false;
     const loopChanged = (this.loop?.start ?? -1) !== (f.loop?.start ?? -1) || (this.loop?.end ?? -1) !== (f.loop?.end ?? -1);
@@ -210,7 +216,7 @@ export class Deck {
     this.playing = false;
     this.previewing = false;
     this.loop = null;
-    this.hotCues = [null, null, null, null];
+    this.hotCues = noCues();
     this.cue = grid ? grid.first : 0;
     this.anchor(this.cue, 0);
     this.onChange();
@@ -444,31 +450,59 @@ export class Deck {
     src.stop(now + 0.065);
   }
 
+  /** The pitch shifter, loaded the first time MASTER TEMPO or KEY SHIFT needs it. False where there's no AudioWorklet. */
+  private async shifter(): Promise<boolean> {
+    if (this.mt) return true;
+    try {
+      const make = await stretchFactory();
+      const node = await make(this.ctx, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+      await node.configure({ blockMs: 70, intervalMs: 15 });
+      await node.start();
+      this.mtLatency = await node.latency();
+      node.connect(this.out);
+      this.mt = node;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** MASTER TEMPO on or off. Resolves once the pitch shifter is ready (the first time it loads). */
   async setMasterTempo(on: boolean): Promise<void> {
-    if (on && !this.mt) {
-      try {
-        const make = await stretchFactory();
-        const node = await make(this.ctx, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
-        await node.configure({ blockMs: 70, intervalMs: 15 });
-        await node.start();
-        this.mtLatency = await node.latency();
-        node.connect(this.out);
-        this.mt = node;
-      } catch {
-        on = false; // no AudioWorklet here: plain tempo, as before
-      }
-    }
+    if (on && !(await this.shifter())) on = false; // no AudioWorklet here: plain tempo, as before
     if (on === this.masterTempo) return;
     this.masterTempo = on;
-    if (this.src && !this.scratching && (this.playing || this.previewing)) this.run(this.position(), this.speed);
+    this.restartSound();
     this.onChange();
   }
 
-  /** Semitones that undo the pitch change of playing at `speed`. */
+  /** KEY SHIFT: the key up or down by semitones (-12..12), the tempo as it is. */
+  async setKeyShift(semitones: number): Promise<void> {
+    const k = Math.max(-12, Math.min(12, Math.round(semitones)));
+    if (k !== 0 && !(await this.shifter())) return;
+    if (k === this.keyShift) return;
+    const wasRouted = this.shifted;
+    this.keyShift = k;
+    if (wasRouted !== this.shifted) this.restartSound();
+    else if (this.srcLocked) this.lockPitch(this.speed);
+    this.onChange();
+  }
+
+  /** Does the sound go through the pitch shifter (MASTER TEMPO or a KEY SHIFT)? */
+  private get shifted(): boolean {
+    return !!this.mt && (this.masterTempo || this.keyShift !== 0);
+  }
+
+  /** Start the sound again where it is (to go through the pitch shifter, or not). */
+  private restartSound(): void {
+    if (this.src && !this.scratching && (this.playing || this.previewing)) this.run(this.position(), this.speed);
+  }
+
+  /** Semitones for playing at `speed`: MASTER TEMPO undoes the speed's pitch change, KEY SHIFT adds its own. */
   private lockPitch(speed: number): void {
     if (!this.mt) return;
-    void this.mt.schedule({ semitones: -12 * Math.log2(Math.max(0.05, Math.abs(speed))) });
+    const undo = this.masterTempo ? -12 * Math.log2(Math.max(0.05, Math.abs(speed))) : 0;
+    void this.mt.schedule({ semitones: undo + this.keyShift });
   }
 
   /** Move while paused, as with needle search on the waveform strip. */
@@ -488,6 +522,20 @@ export class Deck {
   setBend(fraction: number): void {
     this.bend = Math.max(-0.5, Math.min(0.5, fraction));
     this.retime();
+  }
+
+  /**
+   * BEAT JUMP: move by whole beats (or fractions), forward or back, on the grid.
+   * A loop that's playing moves with it, as on a CDJ.
+   */
+  beatJump(beats: number): void {
+    if (!this.buf || !this.grid) return;
+    const d = beats * this.beatLength;
+    if (this.loop) {
+      const start = Math.max(0, this.loop.start + d);
+      this.loop = { ...this.loop, start, end: Math.min(this.duration, start + (this.loop.end - this.loop.start)) };
+    }
+    this.jump(this.position() + d);
   }
 
   // ---------- loops ----------
@@ -599,7 +647,7 @@ export class Deck {
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0, now);
     g.gain.linearRampToValueAtTime(1, now + FADE);
-    const locked = this.masterTempo && !!this.mt && !this.scratching && !backwards;
+    const locked = this.shifted && !this.scratching && !backwards;
     src.connect(g).connect(locked ? this.mt! : this.out);
     if (locked) this.lockPitch(speed);
     // Through the pitch shifter, sound comes out mtLatency later: start that much further on.

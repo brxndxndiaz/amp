@@ -254,7 +254,7 @@ main:is([data-layout=landscape],[data-layout=booth]) .body[data-ch=b]{grid-area:
 main:is([data-layout=landscape],[data-layout=booth]) .waves{grid-area:waves}
 main:is([data-layout=landscape],[data-layout=booth]) .browseview{grid-area:browse;min-height:0;overflow:hidden}
 main:is([data-layout=landscape],[data-layout=booth]) .body .controls{min-height:0}
-main[data-tab=BROWSE]:is([data-layout=landscape],[data-layout=booth]) :is(.part,.mixview){display:none!important}
+main[data-tab=BROWSE]:is([data-layout=landscape],[data-layout=booth]) :is(.part,.mixview,.fxpanel){display:none!important}
 
 /* booth: deck A | mixer | deck B, both waveforms across the top */
 main[data-layout=booth]{grid-template-columns:minmax(0,1fr) minmax(250px,300px) minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr);
@@ -284,7 +284,7 @@ main[data-layout=booth][data-tab=BROWSE] .waves{grid-area:waves}
 /* one screen (a laptop or bigger): waveforms, then deck A · mixer · deck B, then the library. No DECK / BROWSE tabs. */
 main[data-one="1"]{grid-template-columns:minmax(0,1fr) minmax(270px,300px) minmax(0,1fr);
   grid-template-rows:auto auto auto auto minmax(0,1fr);
-  grid-template-areas:"top top top" "waves waves waves" "heada . headb" "bodya mix bodyb" "browse browse browse";gap:8px 16px}
+  grid-template-areas:"top top top" "waves waves waves" "heada fx headb" "bodya mix bodyb" "browse browse browse";gap:8px 16px}
 main[data-one="1"] .top .tabs{display:none}
 main[data-one="1"] :is(.part,.mixview){display:flex!important}
 main[data-one="1"] .body{display:grid!important}
@@ -509,7 +509,7 @@ main[data-role=listen] .listenview{display:flex;flex-direction:column;gap:8px;bo
 .livebig{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700}
 .livebig .dot{width:10px;height:10px;border-radius:5px;background:var(--a);box-shadow:0 0 0 4px rgba(255,122,61,.18)}
 main[data-role=listen]{display:flex!important;flex-direction:column;height:auto!important;min-height:100dvh;overflow:visible!important;max-width:900px!important;gap:12px}
-main[data-role=listen] :is(.body,.mixview,.browseview,.tabs,.deckswitch,#lamp,.headtop .lamp){display:none!important}
+main[data-role=listen] :is(.body,.mixview,.browseview,.tabs,.deckswitch,#lamp,.headtop .lamp,.fxpanel){display:none!important}
 main[data-role=listen] .top{display:flex!important;flex-direction:row!important;justify-content:space-between}
 main[data-role=listen] .waves{display:flex!important}
 main[data-role=listen] .zoom{height:clamp(120px,26dvh,260px)!important}
@@ -519,3 +519,68 @@ main[data-role=listen] .phase{display:none}
 .sinklist{display:flex;flex-direction:column;gap:6px;margin:10px 0}
 .sinklist .sink{text-align:left;justify-content:flex-start}
 .sinklist .sink.on{outline:2px solid #4D7CFF}
+
+/* ---------- performance pads (app/ui/components/PadRow.svelte) ---------- */
+.body{position:relative}
+.padbar{grid-column:1/-1;display:flex;gap:6px}
+.padmode,.padshift{height:26px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--fg);font-size:11px;font-weight:700;letter-spacing:.04em}
+.padmode{flex:1;min-width:0;text-align:left;padding:0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.padshift{width:58px;color:var(--muted)}
+.padshift.on{background:var(--fg);color:var(--ink);border-color:var(--fg)}
+.pad{min-width:0;padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pad.set{border:0;background:#2A2312;color:#F2B544;font-weight:700}
+.pad.on{background:var(--fg);color:var(--ink);border-color:var(--fg);font-weight:700}
+.pads[data-mode=padfx1] .pad,.pads[data-mode=padfx2] .pad{font-size:10px;color:var(--fg)}
+.pads[data-mode=padfx1] .pad.on,.pads[data-mode=padfx2] .pad.on{background:var(--deck);border-color:var(--deck);color:var(--ink)}
+.pads[data-mode=sampler] .pad{color:var(--fg);font-size:11px}
+.pad.empty{border-style:dashed;color:var(--muted)!important}
+.pad.playing{background:var(--deck);border-color:var(--deck);color:var(--ink)!important;font-weight:700}
+.pads[data-mode=keyshift] .pad.on,.pads[data-mode=jump] .pad:active{background:var(--deck);border-color:var(--deck);color:var(--ink)}
+.padmenu{position:absolute;left:0;right:0;bottom:0;z-index:6;display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:8px;background:#15151A;border:1px solid var(--line);border-radius:14px;box-shadow:0 -8px 24px #0008}
+.padmenu button{height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);font-size:11px;font-weight:700}
+.padmenu button.on{background:var(--deck);border-color:var(--deck);color:var(--ink)}
+main[data-one="1"] .padbar,main[data-layout=landscape] .padbar{gap:4px}
+main[data-one="1"] .padmode,main[data-one="1"] .padshift{height:24px;font-size:10px}
+main[data-one="1"] .padshift{width:46px}
+main[data-layout=landscape] .padmode,main[data-layout=landscape] .padshift{height:22px;font-size:10px}
+main[data-layout=landscape] .padshift{width:42px}
+main[data-one="1"] .padmenu,main[data-layout=landscape] .padmenu{grid-template-columns:repeat(2,1fr);left:auto;width:min(260px,100%)}
+main[data-one="1"] .padmenu button,main[data-layout=landscape] .padmenu button{height:30px}
+
+/* ---------- BEAT FX (app/ui/components/FxPanel.svelte) and Smart CFX ---------- */
+.fxpanel{position:relative;display:flex;flex-direction:column;gap:6px;border:1px solid var(--line);border-radius:14px;padding:6px 10px;min-width:0}
+.fxrow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.fxlabel{white-space:nowrap}
+.fxsel{display:flex;align-items:center;gap:4px;min-width:0}
+.fxsel .mini{width:26px;height:28px;padding:0}
+.fxname{min-width:84px;height:28px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--fg);font-size:11px;font-weight:700;padding:0 6px}
+.fxbeats{min-width:34px;text-align:center;font-size:12px;font-weight:700}
+.fxbpm{white-space:nowrap}
+.fxch .segb{padding:0 10px;height:28px}
+.fxch .segb.a.on{background:var(--a);border-color:var(--a);color:var(--ink)}
+.fxch .segb.b.on{background:var(--b);border-color:var(--b);color:var(--ink)}
+.fxpanel canvas.knob{width:32px;height:32px}
+.fxpanel .knobwrap{display:flex;flex-direction:column;align-items:center;gap:2px}
+.fxon{width:48px;height:32px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--muted);font-size:12px;font-weight:700}
+.fxon.on{background:#E8483D;border-color:#E8483D;color:#fff}
+.fxmenu{position:absolute;left:6px;right:6px;bottom:calc(100% + 6px);z-index:8;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:8px;background:#15151A;border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 24px #0008}
+.fxmenu button{height:34px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);font-size:11px;font-weight:700}
+.fxmenu button.on{background:var(--fg);color:var(--ink);border-color:var(--fg)}
+.cfxbtn{border:0;background:transparent;color:var(--muted);padding:0;letter-spacing:.04em;text-decoration:underline dotted;text-underline-offset:3px}
+main[data-one="1"] .fxpanel{grid-area:fx;align-self:end}
+main[data-layout=booth] .fxpanel{padding:5px 8px;gap:4px}
+main[data-layout=booth] .fxpanel canvas.knob{width:28px;height:28px}
+main[data-layout=booth] .fxsel .mini{width:22px;height:24px}
+main[data-layout=booth] .fxname{min-width:72px;height:24px;font-size:10px}
+main[data-layout=booth] .fxch .segb{height:24px;padding:0 7px;font-size:10px}
+main[data-layout=booth] .fxon{width:40px;height:28px;font-size:11px}
+main[data-layout=booth] .fxpanel .knobwrap .tiny{display:none}
+main[data-layout=phone] .fxpanel{flex:none}
+main[data-layout=booth] :is(.fxlabel,.fxbpm){display:none}
+main[data-layout=booth] .fxrow:first-child{justify-content:space-around}
+/* a booth without the one-screen layout (a tablet): the pad mode and SHIFT sit beside the top row, so the pads take no more height than the hot cues did */
+main[data-layout=booth]:not([data-one="1"]) .hotcues{grid-template-columns:74px repeat(4,1fr)}
+main[data-layout=booth]:not([data-one="1"]) .loops{grid-template-columns:74px repeat(4,1fr)}
+main[data-layout=booth]:not([data-one="1"]) .padbar{grid-column:auto;flex-direction:column;gap:4px}
+main[data-layout=booth]:not([data-one="1"]) :is(.padmode,.padshift){height:18px;width:100%;font-size:9px;padding:0 4px;border-radius:6px}
+main[data-one="1"] .fxmenu{bottom:auto;top:calc(100% + 6px)}

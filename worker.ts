@@ -116,7 +116,7 @@ async function crate(request: Request, env: AmpEnv, url: URL): Promise<Response>
         const tail = o.key.endsWith("/p0") ? "/p0" : o.key.endsWith("/audio") ? "/audio" : "";
         if (!tail) continue;
         const meta = o.customMetadata ?? {};
-        tracks.push({ id: o.key.slice(prefix.length, -tail.length), size: Number(meta.size) || o.size, parts: Number(meta.parts) || 0, at: o.uploaded.getTime(), name: meta.name ?? "track", by: meta.by ?? "", dur: Number(meta.dur) || 0, bpm: Number(meta.bpm) || 0, key: meta.key ?? "" });
+        tracks.push({ id: o.key.slice(prefix.length, -tail.length), size: Number(meta.size) || o.size, parts: Number(meta.parts) || 0, at: o.uploaded.getTime(), name: meta.name ?? "track", by: meta.by ?? "", dur: Number(meta.dur) || 0, bpm: Number(meta.bpm) || 0, key: meta.key ?? "", ...(meta.kind === "sample" ? { kind: "sample" } : {}) });
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
@@ -180,7 +180,8 @@ async function crate(request: Request, env: AmpEnv, url: URL): Promise<Response>
       const type = request.headers.get("content-type") ?? "";
       await env.CRATE.put(`${prefix}${id}/p0`, request.body, {
         httpMetadata: { contentType: /^audio\/[a-z0-9.+-]+$/i.test(type) ? type : "application/octet-stream" },
-        customMetadata: { name: text(meta.name, 120) || "track", by: text(meta.by, 1), dur: text(meta.dur, 12), bpm: text(meta.bpm, 12), key: text(meta.key, 4), size: String(total), parts: String(parts) },
+        // A sampler sound is marked so the room lists it with the sampler, not the tracks.
+        customMetadata: { name: text(meta.name, 120) || "track", by: text(meta.by, 1), dur: text(meta.dur, 12), bpm: text(meta.bpm, 12), key: text(meta.key, 4), size: String(total), parts: String(parts), ...(meta.kind === "sample" ? { kind: "sample" } : {}) },
       });
       return json({ ok: true }, 201);
     }

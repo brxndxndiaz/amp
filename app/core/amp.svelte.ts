@@ -22,6 +22,8 @@ import { Solo } from "../library/solo";
 import { Mixer, type Ch } from "../mix/mixer";
 import { Midi } from "../midi/midi";
 import { Controls } from "./controls";
+import { FxRack } from "../fx/rack.svelte";
+import { SampleBank } from "../fx/sample-bank";
 import { serverNow } from "../sync/clock";
 import { rememberAlone } from "../state/mode";
 import type { RoomKeys } from "../room/keys";
@@ -40,6 +42,8 @@ export class Amp {
   readonly crate: CrateSync;
   readonly solo: Solo;
   readonly glide = new Glide();
+  readonly fx: FxRack;
+  readonly samples: SampleBank;
   readonly controls: Controls;
   midi: Midi | null = null;
   /** When a controller last moved the shared mixer: counts as a finger on it. */
@@ -79,13 +83,21 @@ export class Amp {
     this.mixer = new Mixer(ctx, { a: this.decks.a.out, b: this.decks.b.out });
     this.mixer.output.connect(ctx.destination); // the headphone mix
     for (const d of this.deckList) d.onChange = () => this.changed();
+    this.fx = new FxRack(ctx, this.mixer, this.decks);
+    this.samples = new SampleBank(ctx, this.fx.sampler, {
+      keys: () => this.room.keys,
+      session: () => this.session,
+      changed: () => this.fxChanged(),
+      redraw: () => { this.fx.changed(); this.changed(); },
+    });
+    this.solo = new Solo(this.bay, this.mixer, this.fx, this.library, () => !this.session, () => this.ui.cur);
     this.crate = new CrateSync({
       library: this.library,
       keys: () => this.room.keys,
       session: () => this.session,
       onDeck: (t) => this.bay.onDeck(t),
     });
-    this.solo = new Solo(this.bay, this.mixer, this.library, () => !this.session, () => this.ui.cur);
+
     this.controls = new Controls(this);
   }
 
@@ -121,10 +133,21 @@ export class Amp {
     this.solo.schedule();
   }
 
+  /** An effect or the sampler changed: redraw, and in a room, tell the others (it's part of the shared mixer). */
+  fxChanged(): void {
+    this.fx.changed();
+    if (this.session?.role === "dj") this.session.mixerTouched();
+    this.changed();
+  }
+
   /** Your library (and, alone, the decks and mixer) as you left them, then your account's. */
   async restore(): Promise<void> {
     this.analysis.watch();
     if (this.room.keys && !this.room.keys.secret) return; // listeners have no library
+    // Saved when the page goes away, whatever happens below.
+    window.addEventListener("pagehide", () => this.solo.save());
+    document.addEventListener("visibilitychange", () => { if (document.hidden) this.solo.save(); });
+    void this.samples.restore();
     await this.library.restore();
     if (!this.room.keys) {
       const cur = await this.solo.restore();
@@ -134,8 +157,6 @@ export class Amp {
     }
     await this.library.restoreFolders();
     await this.account.sync();
-    window.addEventListener("pagehide", () => this.solo.save());
-    document.addEventListener("visibilitychange", () => { if (document.hidden) this.solo.save(); });
   }
 
   /** Controllers over Web MIDI, where the browser has it. */
@@ -155,12 +176,15 @@ export class Amp {
       touchingMixer: () => this.ui.mixerFingers > 0 || performance.now() - this.midiMixerAt < 300,
       changed: () => this.changed(),
       crateChanged: () => void this.crate.refresh(),
+      fxSnapshot: () => this.fx.snapshot(),
+      applyFx: (f, now) => { this.fx.apply(f, now, (i, ref, name) => void this.samples.fromRoom(i, ref, name)); this.changed(); },
     });
     this.ui.role = this.room.role ?? "solo";
     this.ui.applyLayout();
     if (!s) return false;
     if (s.role === "dj") this.ui.cur = s.home;
     void this.crate.refresh();
+    if (s.role === "dj") void this.samples.shareAll();
     s.setName(chatName(this.account.account.name, s));
     this.changed();
     return true;
@@ -183,6 +207,7 @@ export class Amp {
   frame(): void {
     this.session?.frame();
     if (this.glide.step()) this.changed();
+    this.fx.tick();
     this.midi?.updateLeds();
   }
 
@@ -197,6 +222,7 @@ export class Amp {
       get session() { return amp.session; },
       get midi() { return amp.midi; },
       send: (name: string) => this.crate.sendForTest(name),
+      fx: this.fx, samples: this.samples, ui: this.ui, controls: this.controls,
     };
   }
 }
