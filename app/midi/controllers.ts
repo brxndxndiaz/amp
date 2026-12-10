@@ -24,7 +24,7 @@ import type { Ch } from "../mix/mixer";
 export type Target = "tempo" | "fader" | "hi" | "mid" | "low" | "filter" | "xfader" | "phonesMix" | "phonesLevel" | "fxLevel";
 /** The BEAT FX section's buttons. */
 export type FxAction = "next" | "prev" | "beatdown" | "beatup" | "onoff" | "alloff";
-export type ButtonAction = "play" | "cue" | "sync" | "pfl" | "vinyl";
+export type ButtonAction = "play" | "cue" | "sync" | "pfl" | "vinyl" | "loopIn" | "loopOut" | "reloop" | "loopHalf" | "loopDouble" | "slip" | "quantize";
 
 export type Bind =
   | { k: "button"; b: ButtonAction; ch: Ch }
@@ -111,6 +111,13 @@ const pioneer = (headphones: boolean): Controller["binds"] => [
     [0x90 + n, 0x0c, { k: "button", b: "cue", ch }],
     [0x90 + n, 0x58, { k: "button", b: "sync", ch }],
     [0x90 + n, 0x54, { k: "button", b: "pfl", ch }],
+    // The loop section: LOOP IN, LOOP OUT, RELOOP/EXIT, CUE/LOOP CALL ◀ ▶ (half and double the loop), SHIFT + CUE (QUANTIZE)
+    [0x90 + n, 0x10, { k: "button", b: "loopIn", ch }],
+    [0x90 + n, 0x11, { k: "button", b: "loopOut", ch }],
+    [0x90 + n, 0x4d, { k: "button", b: "reloop", ch }],
+    [0x90 + n, 0x51, { k: "button", b: "loopHalf", ch }],
+    [0x90 + n, 0x53, { k: "button", b: "loopDouble", ch }],
+    [0x90 + n, 0x68, { k: "button", b: "quantize", ch }],
     // The wheel as the controller describes it (Mixxx: Pioneer-DDJ-400): touching the top
     // scratches (0x22, its vinyl mode), spinning the platter untouched (0x23) and the side
     // ring (0x21) nudge, SHIFT + turn (0x29) searches; SHIFT + touch (0x67) is a touch too.

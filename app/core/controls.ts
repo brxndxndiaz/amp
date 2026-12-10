@@ -49,6 +49,13 @@ export class Controls implements MidiHost {
     else if (b === "cue") d.cueDown();
     else if (b === "sync") this.sync(ch);
     else if (b === "vinyl") this.toggleVinyl(ch);
+    else if (b === "loopIn") d.setLoopIn();
+    else if (b === "loopOut") d.setLoopOut();
+    else if (b === "reloop") d.reloop();
+    else if (b === "loopHalf") d.scaleLoop(0.5);
+    else if (b === "loopDouble") d.scaleLoop(2);
+    else if (b === "slip") d.setSlip(!d.slip);
+    else if (b === "quantize") d.setQuantize(!d.quantize);
   }
 
   play(ch: Ch): void { this.press(ch, "play", true); }
@@ -365,6 +372,10 @@ export class Controls implements MidiHost {
         if (b.b === "cue") return !!d.buf && (d.busy || (!d.playing && Math.abs(d.position() - d.cue) < 0.02));
         if (b.b === "pfl") return this.amp.mixer.cue[b.ch];
         if (b.b === "vinyl") return this.amp.bay.jogs[b.ch].mode === "vinyl";
+        if (b.b === "loopIn" || b.b === "loopOut") return !!d.loop;
+        if (b.b === "reloop") return !!d.loop || !!d.lastLoop;
+        if (b.b === "slip") return d.slip;
+        if (b.b === "quantize") return d.quantize;
         return false;
       case "hot": return d.hotCues[b.i] !== null;
       case "loop": return d.loop?.beats === b.beats;

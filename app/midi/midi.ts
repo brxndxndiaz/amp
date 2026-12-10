@@ -59,6 +59,13 @@ export const LEARN_ROWS: LearnRow[] = (["a", "b"] as Ch[]).flatMap((ch): LearnRo
     { key: `cue:${ch}`, label: `${D} CUE`, bind: { k: "button", b: "cue", ch } },
     { key: `sync:${ch}`, label: `${D} SYNC`, bind: { k: "button", b: "sync", ch } },
     { key: `vinyl:${ch}`, label: `${D} VINYL`, bind: { k: "button", b: "vinyl", ch } },
+    { key: `loopIn:${ch}`, label: `${D} LOOP IN`, bind: { k: "button", b: "loopIn", ch } },
+    { key: `loopOut:${ch}`, label: `${D} LOOP OUT`, bind: { k: "button", b: "loopOut", ch } },
+    { key: `reloop:${ch}`, label: `${D} RELOOP/EXIT`, bind: { k: "button", b: "reloop", ch } },
+    { key: `loopHalf:${ch}`, label: `${D} LOOP ½`, bind: { k: "button", b: "loopHalf", ch } },
+    { key: `loopDouble:${ch}`, label: `${D} LOOP 2×`, bind: { k: "button", b: "loopDouble", ch } },
+    { key: `slip:${ch}`, label: `${D} SLIP`, bind: { k: "button", b: "slip", ch } },
+    { key: `quantize:${ch}`, label: `${D} QUANTIZE`, bind: { k: "button", b: "quantize", ch } },
     ...[0, 1, 2, 3].map((i): LearnRow => ({ key: `hot${i}:${ch}`, label: `${D} HOT CUE ${"ABCD"[i]}`, bind: { k: "hot", i, ch } })),
     ...[1, 2, 4, 8].map((beats): LearnRow => ({ key: `loop${beats}:${ch}`, label: `${D} LOOP ${beats}`, bind: { k: "loop", beats, ch } })),
     // Pads that follow the deck's pad mode (chosen on screen, or with the mode rows below).

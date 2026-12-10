@@ -585,3 +585,13 @@ main[data-layout=booth]:not([data-one="1"]) .loops{grid-template-columns:74px re
 main[data-layout=booth]:not([data-one="1"]) .padbar{grid-column:auto;flex-direction:column;gap:4px}
 main[data-layout=booth]:not([data-one="1"]) :is(.padmode,.padshift){height:18px;width:100%;font-size:9px;padding:0 4px;border-radius:6px}
 main[data-one="1"] .fxmenu{bottom:auto;top:calc(100% + 6px)}
+
+/* the loop row: IN, OUT, RELOOP, ½×, length, 2×, SLIP, Q */
+.looprow{display:flex;gap:5px;align-items:center;margin:6px 0}
+.looprow .mini{flex:1 1 0;width:auto;min-width:0;height:30px;padding:0 2px;font-size:10px}
+.looprow .mini:disabled{opacity:.35}
+.looprow .looplen{flex:0 0 30px;text-align:center;color:var(--fg)}
+main[data-layout=booth] .looprow .mini,main[data-layout=landscape] .looprow .mini{height:26px}
+main[data-one="1"] .body{grid-template-rows:1fr 1fr auto;grid-template-areas:"left jog hot right" "left jog loop right" "lr lr lr lr"}
+main[data-one="1"] .looprow{grid-area:lr;margin:2px 0 0}
+main[data-one="1"] .looprow .mini{width:auto;height:26px}

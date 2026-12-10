@@ -112,6 +112,19 @@ export class Deck {
   /** KEY SHIFT: semitones up or down, whatever the tempo (through the same pitch shifter as MASTER TEMPO). */
   keyShift = 0;
   loop: Loop | null = null;
+  /** QUANTIZE: cues and loop points land on the beat (on by default, as on a CDJ). */
+  quantize = true;
+  /**
+   * SLIP: while a loop plays or the platter is scratched, the track carries on
+   * underneath; let go and it plays on from where it would have been.
+   */
+  slip = false;
+  /** LOOP IN pressed: where the next LOOP OUT's loop starts. */
+  loopIn: number | null = null;
+  /** The last loop, for RELOOP. */
+  lastLoop: Loop | null = null;
+  /** Where the track would be (SLIP): a position at an audio time, moving at a speed. */
+  private shadow: { pos: number; at: number; speed: number } | null = null;
 
   /** CUE held while paused at the cue point: plays until let go. */
   private previewing = false;
@@ -216,6 +229,9 @@ export class Deck {
     this.playing = false;
     this.previewing = false;
     this.loop = null;
+    this.loopIn = null;
+    this.lastLoop = null;
+    this.shadow = null;
     this.hotCues = noCues();
     this.cue = grid ? grid.first : 0;
     this.anchor(this.cue, 0);
@@ -363,6 +379,7 @@ export class Deck {
       return;
     }
     this.playing = !this.playing;
+    if (this.shadow) this.shadow = { pos: this.slipPosition()!, at: this.ctx.currentTime, speed: this.playing ? this.rate : 0 };
     this.run(this.position(), this.playing ? this.rate : 0);
     this.onChange();
   }
@@ -542,25 +559,112 @@ export class Deck {
 
   toggleLoop(beats: number): void {
     if (!this.buf || !this.grid) return;
-    if (this.loop && this.loop.beats === beats) {
-      this.loop = null;
-      if (this.src && !this.srcReversed) this.src.loop = false;
-      this.onChange();
-      return;
-    }
+    if (this.loop && this.loop.beats === beats) { this.exitLoop(); return; }
     const pos = this.position();
-    const start = this.loop ? this.loop.start : this.beatAtOrBefore(pos);
-    const end = Math.min(this.duration, start + beats * this.beatLength);
-    this.loop = { start, end, beats };
+    const start = this.loop ? this.loop.start : this.quantize ? this.beatAtOrBefore(pos) : pos;
+    this.setLoop({ start, end: Math.min(this.duration, start + beats * this.beatLength), beats }, pos);
+  }
+
+  /** LOOP IN: the loop's start, here (on the beat with QUANTIZE). */
+  setLoopIn(): void {
+    if (!this.buf) return;
+    this.loopIn = this.snap(this.position());
+    this.onChange();
+  }
+
+  /** LOOP OUT: loop from LOOP IN to here; with a loop playing, leave it. */
+  setLoopOut(): void {
+    if (!this.buf) return;
+    if (this.loop) { this.exitLoop(); return; }
+    const start = this.loopIn;
+    if (start === null) return;
+    const pos = this.position();
+    let end = this.snap(pos);
+    if (end <= start + 0.01) end = start + (this.grid ? this.beatLength : 0.5);
+    this.setLoop({ start, end: Math.min(this.duration, end), beats: this.grid ? Math.round(((end - start) / this.beatLength) * 1000) / 1000 : 0 }, pos);
+  }
+
+  /** RELOOP/EXIT: leave the loop playing, or go back into the last one. */
+  reloop(): void {
+    if (!this.buf) return;
+    if (this.loop) { this.exitLoop(); return; }
+    const l = this.lastLoop;
+    if (!l) return;
+    this.startSlip();
+    this.loop = { ...l };
+    this.run(l.start, this.playing ? this.rate : 0);
+    this.onChange();
+  }
+
+  /** ½× or 2×: the playing loop, half or twice as long, from the same start (1/32 to 64 beats). */
+  scaleLoop(factor: 0.5 | 2): void {
+    const l = this.loop;
+    if (!l) return;
+    const beats = l.beats ? l.beats * factor : 0;
+    if (beats && (beats < 1 / 32 - 1e-9 || beats > 64 + 1e-9)) return;
+    const len = (l.end - l.start) * factor;
+    if (len < 0.005) return;
+    const pos = this.position();
+    this.loop = { start: l.start, end: Math.min(this.duration, l.start + len), beats };
+    this.lastLoop = this.loop;
+    if (pos >= this.loop.end) this.run(l.start + ((pos - l.start) % len), this.speed);
+    else { this.anchor(pos, this.speed); if (this.src && !this.srcReversed) { this.src.loopStart = this.loop.start; this.src.loopEnd = this.loop.end; } }
+    this.onChange();
+  }
+
+  /** Leave the loop: the track plays on (with SLIP, from where it would have been). */
+  exitLoop(): void {
+    if (!this.loop) return;
+    this.loop = null;
+    if (this.src && !this.srcReversed) this.src.loop = false;
+    if (!this.endSlip()) this.anchor(this.position(), this.speed);
+    this.onChange();
+  }
+
+  setQuantize(on: boolean): void { this.quantize = on; this.onChange(); }
+
+  setSlip(on: boolean): void {
+    this.slip = on;
+    if (!on) this.shadow = null;
+    this.onChange();
+  }
+
+  private setLoop(loop: Loop, pos: number): void {
+    this.startSlip();
+    this.loop = loop;
+    this.lastLoop = loop;
     // Re-anchor at the true position, then let the source wrap on its own.
     this.anchor(pos, this.speed);
     if (this.src && !this.srcReversed) {
-      this.src.loopStart = start;
-      this.src.loopEnd = end;
+      this.src.loopStart = loop.start;
+      this.src.loopEnd = loop.end;
       this.src.loop = true;
-      if (pos >= end) this.run(start, this.speed);
+      if (pos >= loop.end || pos < loop.start) this.run(loop.start, this.speed);
+    } else if (pos >= loop.end || pos < loop.start) {
+      this.run(loop.start, this.speed);
     }
     this.onChange();
+  }
+
+  /** SLIP: from now, remember where the track would be. */
+  private startSlip(): void {
+    if (!this.slip || this.shadow || !(this.playing || this.scratching)) return;
+    this.shadow = { pos: this.position(), at: this.ctx.currentTime, speed: this.scratching ? (this.wasPlaying ? this.rate : 0) : this.rate };
+  }
+
+  /** Where the track would be now, under the loop or the scratch. */
+  slipPosition(): number | null {
+    const s = this.shadow;
+    return s ? Math.max(0, Math.min(this.duration, s.pos + (this.ctx.currentTime - s.at) * s.speed)) : null;
+  }
+
+  /** SLIP: carry on from where the track would be. False when there was nothing to return to. */
+  private endSlip(): boolean {
+    const p = this.slipPosition();
+    this.shadow = null;
+    if (p === null) return false;
+    this.run(p, this.playing ? this.rate : 0);
+    return true;
   }
 
   // ---------- jog: vinyl scratch ----------
@@ -569,6 +673,7 @@ export class Deck {
     if (!this.buf) return;
     this.scratching = true;
     this.wasPlaying = this.playing;
+    if (!this.loop) this.startSlip();
     this.run(this.position(), 0);
   }
 
@@ -589,15 +694,15 @@ export class Deck {
     if (!this.scratching) return;
     this.scratching = false;
     this.playing = this.wasPlaying;
-    this.run(this.position(), this.playing ? this.rate : 0);
+    if (this.loop || !this.endSlip()) this.run(this.position(), this.playing ? this.rate : 0);
     this.onChange();
   }
 
   // ---------- internals ----------
 
-  /** Nearest beat when there's a grid: cues land on the beat. */
+  /** Nearest beat when there's a grid and QUANTIZE is on: cues land on the beat. */
   private snap(pos: number): number {
-    if (!this.grid) return pos;
+    if (!this.grid || !this.quantize) return pos;
     const b = this.beatLength;
     return Math.max(0, this.grid.first + Math.round((pos - this.grid.first) / b) * b);
   }
@@ -619,6 +724,7 @@ export class Deck {
 
   /** New speed from the fader or the jog, without restarting the source. */
   private retime(): void {
+    if (this.shadow && !this.scratching) { const p = this.slipPosition()!; this.shadow = { pos: p, at: this.ctx.currentTime, speed: this.rate }; }
     if (!this.src || this.scratching || !(this.playing || this.previewing)) return;
     const pos = this.position();
     this.anchor(pos, this.rate);

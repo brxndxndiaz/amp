@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** A deck's controls: the performance pads, CUE and PLAY, the jog, VINYL, SYNC, GLIDE and the tempo fader. */
+  /** A deck's controls: the performance pads, CUE and PLAY, the jog, VINYL, SYNC, GLIDE, the tempo fader, and the loop row (IN, OUT, RELOOP, ½× 2×, SLIP, QUANTIZE). */
   import { useAmp } from "../../core/amp.svelte";
   import { keyFor } from "../../input/keymap";
   import { drag, hold, press } from "../actions";
@@ -18,6 +18,8 @@
     const s = amp.session;
     return {
       playing: d.playing,
+      loop: !!d.loop, loopIn: d.loopIn !== null, last: !!d.lastLoop, slip: d.slip, q: d.quantize,
+      loopLen: d.loop ? (d.loop.beats ? (d.loop.beats >= 1 ? String(Math.round(d.loop.beats * 100) / 100) : `1/${Math.round(1 / d.loop.beats)}`) : "∞") : "",
       vinyl: amp.bay.jogs[ch].mode === "vinyl",
       pitchAt: (d.pitch / d.tempoRange + 1) / 2,
       remote: !!s && !s.controls(ch),
@@ -64,6 +66,16 @@
       <div class="fader" data-tempo aria-label="deck {D} tempo" bind:clientHeight={faderH} use:drag={tempo}><span class="track"></span><span class="zero"></span><span class="knob" style:top="{12 + view.pitchAt * (faderH - 24) - 11}px"></span></div>
       <span class="mono tiny muted">TEMPO</span>
     </div>
+  </div>
+  <div class="looprow" role="group" aria-label="deck {D} loop">
+    <button type="button" class="mini" class:on={view.loopIn && !view.loop} data-loopin title="loop in: the loop starts here" use:press={() => controls.press(ch, "loopIn", true)}>IN</button>
+    <button type="button" class="mini" class:on={view.loop} data-loopout title="loop out: loop from IN to here (or leave the loop)" use:press={() => controls.press(ch, "loopOut", true)}>OUT</button>
+    <button type="button" class="mini" class:on={view.loop} data-reloop title="reloop / exit: back into the last loop, or out of this one" use:press={() => controls.press(ch, "reloop", true)} disabled={!view.loop && !view.last}>RELOOP</button>
+    <button type="button" class="mini" data-loophalf aria-label="half the loop" use:press={() => controls.press(ch, "loopHalf", true)} disabled={!view.loop}>½×</button>
+    <span class="mono tiny looplen" data-looplen>{view.loopLen}</span>
+    <button type="button" class="mini" data-loopdouble aria-label="double the loop" use:press={() => controls.press(ch, "loopDouble", true)} disabled={!view.loop}>2×</button>
+    <button type="button" class="mini" class:on={view.slip} aria-pressed={view.slip} data-slip title="slip: loops and scratches play over the track; let go and it carries on where it would have been" use:press={() => controls.press(ch, "slip", true)}>SLIP</button>
+    <button type="button" class="mini" class:on={view.q} aria-pressed={view.q} data-quantize title="quantize: cues and loops land on the beat" use:press={() => controls.press(ch, "quantize", true)}>Q</button>
   </div>
   <PadRow {ch} row={1} {pick} />
   <input type="file" accept="audio/*" hidden bind:this={sampleInput} onchange={sampleChosen}>
