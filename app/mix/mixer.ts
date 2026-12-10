@@ -40,6 +40,10 @@ export class Mixer {
   /** Everything heard: both channels after the crossfader, and the sampler. */
   readonly masterIn: GainNode;
   readonly master: GainNode;
+  /** The music's dip for the mic's TALK OVER (app/room/mic.ts), after the master. */
+  readonly duck: GainNode;
+  /** The room's mic, heard after the dip (it isn't dipped itself). */
+  readonly micIn: GainNode;
   /** What the phone plays: the headphone mix. */
   readonly output: AudioNode;
   readonly state: Record<Ch, ChannelState> = {
@@ -69,6 +73,9 @@ export class Mixer {
     this.masterIn = ctx.createGain();
     this.master = ctx.createGain();
     this.masterIn.connect(this.master);
+    this.duck = ctx.createGain();
+    this.micIn = ctx.createGain();
+    this.master.connect(this.duck);
     const cueBus = ctx.createGain();
     this.cueIn = cueBus;
     const make = (ch: Ch) => {
@@ -97,12 +104,14 @@ export class Mixer {
     const level = ctx.createGain();
     const cueStereo = ctx.createGain(), masterStereo = ctx.createGain();
     cueBus.connect(cueStereo).connect(level);
-    this.master.connect(masterStereo).connect(level);
+    this.duck.connect(masterStereo).connect(level);
+    this.micIn.connect(masterStereo);
     const mono = () => { const g = ctx.createGain(); g.channelCount = 1; g.channelCountMode = "explicit"; g.channelInterpretation = "speakers"; return g; };
     const cueSplit = mono(), masterSplit = mono();
     const merger = ctx.createChannelMerger(2);
     cueBus.connect(cueSplit).connect(merger, 0, 0);
-    this.master.connect(masterSplit).connect(merger, 0, 1);
+    this.duck.connect(masterSplit).connect(merger, 0, 1);
+    this.micIn.connect(masterSplit);
     merger.connect(level);
     // A limiter: fast, hard, just under full scale.
     const limiter = ctx.createDynamicsCompressor();

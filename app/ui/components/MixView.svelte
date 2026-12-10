@@ -13,6 +13,10 @@
   const LIGHT = "#EDEDEA";
 
   const view = $derived.by(() => { void ui.v; return { x: mixer.xfader, split: mixer.phones.split, curve: mixer.xCurve }; });
+  // The booth mic, for DJs in a room: OFF → ON → TALK OVER → OFF.
+  const MIC_NEXT = { off: "on", on: "talk", talk: "off" } as const;
+  const MIC_LABEL = { off: "OFF", on: "ON", talk: "TALK OVER" } as const;
+  const mic = $derived.by(() => { void ui.v; const m = amp.session?.role === "dj" ? amp.session.mic : null; return m ? { mode: m.mode, level: m.level, error: m.error } : null; });
   let xW = $state(0);
 
   function xfader(fx: number): void {
@@ -41,6 +45,7 @@
       <span class="mono tiny muted plabel">{@html PHONES_ICON}PHONES</span>
       <div class="knobwrap"><Knob get={() => mixer.phones.mix} set={(v) => controls.phones("mix", v)} color={LIGHT} label="headphones: cue to master" data={{ phones: "mix" }} /><span class="mono tiny muted">CUE · MST</span></div>
       <div class="knobwrap"><Knob get={() => mixer.phones.level} set={(v) => controls.phones("level", v)} color={LIGHT} snap={false} fromMin label="headphones level" data={{ phones: "level" }} /><span class="mono tiny muted">LEVEL</span></div>
+      {#if mic}<div class="knobwrap"><button type="button" class="mini split mic" class:on={mic.mode !== "off"} class:talk={mic.mode === "talk"} style:--lvl={mic.level} data-mic={mic.mode} aria-label="mic: {MIC_LABEL[mic.mode]}, tap for {MIC_LABEL[MIC_NEXT[mic.mode]]}" title={mic.error || "talk to the room: ON, or TALK OVER (the music dips while you speak)"} use:press={() => void amp.session?.mic?.setMode(MIC_NEXT[mic.mode])}>MIC</button><span class="mono tiny" class:muted={mic.mode === "off"} class:micerr={!!mic.error}>{mic.error ? "NO MIC" : MIC_LABEL[mic.mode]}</span></div>{/if}
       <div class="knobwrap"><button type="button" class="mini split" class:on={view.split} data-split aria-pressed={view.split} aria-label="mono split: cue left, master right" use:press={() => controls.split()}>SPLIT</button><span class="mono tiny muted">MONO</span></div>
     </div>
     <div class="row xrow"><span class="mono small a">A</span><span class="mono tiny muted">CROSSFADER</span>

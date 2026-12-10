@@ -30,6 +30,7 @@ The ON AIR lamp, split between two DJs: deck A's orange half and deck B's blue h
 - A room is an ECDSA P-256 key pair made on the phone that opens it. The room id is a hash of the public key; the DJ link carries the private key in the URL fragment (never sent to a server), the listen link doesn't.
 - Deck and mixer state travel in [TapeDB](https://github.com/tapedb/tapedb) presence (socket memory, no database rows), signed with the room key, so a listener can't take over the room. Every phone plays both decks itself from that state and a shared clock (`/time`).
 - Tracks a DJ adds go into the room's crate in R2 (`/crate/*` in `worker.ts`): readable with the room id, writable only with a request signed by the room key. 20 MB per track, 100 MB per room, deleted 30 days after upload.
+- **Mic:** a DJ in a room taps MIC for ON or TALK OVER (the music dips 18 dB while there's voice, as on a DJM). The mic goes to the room over a TapeDB broadcast topic as 16 kHz μ-law, each 200 ms packet signed with the room key so only a DJ is heard; listeners hear it 1.5 s later with their music, the other DJ right away; your own phone doesn't play it back.
 - Effects are part of the shared mixer: BEAT FX and its chain, each channel's CFX, held PAD FX and sampler hits reach the other DJ and every listener. A sampler sound goes to the crate (marked as a sample, not listed with the tracks) when a DJ loads it.
 - The code is in `app/room/` (keys, session, crate) and `worker.ts` (the crate routes).
 

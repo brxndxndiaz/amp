@@ -675,3 +675,9 @@ main[data-layout=phone] .tmrow{flex-wrap:wrap}
 .waveopts .wo:disabled{opacity:.35}
 .waveopts .wobeats{padding:0 4px;letter-spacing:.06em}
 .waveopts [data-wavestyle]{margin-right:4px}
+
+/* the booth mic */
+.mini.mic.on{background:#E8483D;border-color:#E8483D;color:#fff;box-shadow:0 0 0 calc(var(--lvl,0) * 6px) rgba(232,72,61,.35)}
+.mini.mic.talk{background:#F2913D;border-color:#F2913D}
+.micerr{color:#E8483D}
+.onmic{color:#E8483D;letter-spacing:.08em;margin:8px 0}

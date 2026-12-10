@@ -48,6 +48,8 @@
     const djs = s.peers.length;
     return state || (djs ? `LIVE · ${djs === 2 ? "back to back" : "1 DJ"} · ${s.listeners + 1} listening` : "waiting for the DJs");
   });
+  // The DJ talking, while it's heard here.
+  const talking = $derived.by(() => { void amp.ui.v; return !!amp.session?.mic?.someoneTalking(); });
 </script>
 
 <section class="listenview" id="listenView">
@@ -58,5 +60,6 @@
     <div class="npartist muted" id="npArtist">{now.artist}</div>
     <div class="mono small muted" id="npNext">{now.next}</div>
   </div>
+  {#if talking}<div class="mono small onmic" data-onmic>● THE DJ IS ON THE MIC</div>{/if}
   <p class="muted small" id="listenNote">you hear the room {LISTEN_DELAY / 1000} s behind the DJs, in step with everyone else listening.</p>
 </section>

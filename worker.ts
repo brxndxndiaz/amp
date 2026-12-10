@@ -10,6 +10,8 @@ import { AMP_WORKSPACE_ID as AMP_WORKSPACE } from "./app/sync/workspace";
 const COOKIE = "amp_id";
 /** Presence room per amp room; the id is 16 bytes of the room key's hash, base64url (app/room/keys.ts). */
 const ROOM = /^room:[A-Za-z0-9_-]{22}$/;
+/** The room's mic (app/room/mic.ts): anyone in the room listens; packets are signed with the room key, so only a DJ is heard. */
+const MIC = /^mic:[A-Za-z0-9_-]{22}$/;
 
 function readCookie(headers: Headers): string | null {
   const raw = headers.get("cookie") ?? "";
@@ -42,8 +44,8 @@ const tapedb = defineTapeDB({
     // Live only: nothing a room sends is kept for replay.
     replaySeconds: 0,
     maxPresenceRooms: 1,
-    // Presence in amp rooms only; broadcast topics stay shut for now.
-    authorize: ({ kind, target }) => kind === "presence" && ROOM.test(target),
+    // Presence in amp rooms, and each room's mic topic; nothing else.
+    authorize: ({ kind, target }) => (kind === "presence" && ROOM.test(target)) || (kind === "topic" && MIC.test(target)),
   },
 });
 

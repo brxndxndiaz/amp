@@ -29,6 +29,7 @@ import type { FxSnap } from "../fx/rack.svelte";
 import { serverNow, startClock } from "../sync/clock";
 import { AMP_WORKSPACE_ID } from "../sync/workspace";
 import { open, sign, verifierFor, type RoomKeys, type Signed } from "./keys";
+import { Mic, type MicTopic } from "./mic";
 
 export const LISTEN_DELAY = 1500;
 const KEEPALIVE = 4000;
@@ -110,6 +111,7 @@ interface PresenceRoom {
 interface RoomClient {
   readonly clientId: string | undefined;
   $presence(room: string): PresenceRoom;
+  $broadcast(topic: string): MicTopic;
   $reconnect(): void;
   $close(): void;
 }
@@ -165,6 +167,8 @@ export class RoomSession {
   private remoteCrate = 0;
 
   private db!: RoomClient;
+  /** The booth mic: a DJ talks to the room (app/room/mic.ts). */
+  mic: Mic | null = null;
   private room!: PresenceRoom;
   private verify: CryptoKey | null;
   private since = Date.now();
@@ -232,6 +236,11 @@ export class RoomSession {
       },
     }) as unknown as RoomClient;
     this.room = this.db.$presence("room:" + this.keys.id);
+    try {
+      this.mic = new Mic({ ctx: this.host.mixer.ctx, micIn: this.host.mixer.micIn, duck: this.host.mixer.duck }, this.db.$broadcast("mic:" + this.keys.id), this.keys.sign ?? null, () => this.verify, this.role === "listen", () => this.host.changed());
+    } catch (e) {
+      console.warn("amp mic", e);
+    }
     // Updates are handled one at a time, in order: checking signatures is async.
     this.unsub = this.room.subscribe((list) => { this.chain = this.chain.then(() => this.receive(list as { clientId: string; presence: unknown; isSelf?: boolean }[])).catch((e) => console.warn("amp room", e)); }, {
       includeSelf: true,
@@ -386,6 +395,7 @@ export class RoomSession {
     clearInterval(this.ticker);
     clearTimeout(this.timer);
     this.unsub?.();
+    this.mic?.close();
     try { this.room?.leave(); } catch { /* socket gone */ }
     try { this.db?.$close(); } catch { /* already closed */ }
   }
