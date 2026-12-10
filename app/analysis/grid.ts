@@ -67,6 +67,9 @@ export function fitGrid(ticks: number[], bpm: number, confidence: number, pcm: F
   // Then line the grid up with the track's own transients (kicks first), tempo and phase together.
   const tight = alignToTransients(pcm, sr, exactBpm, first);
   exactBpm = tight.bpm; period = 60 / exactBpm; first = tight.first;
+  // and the grid's beat on the kick, not the hat
+  const kick = kickPhase(pcm, sr, exactBpm);
+  if (kick.clarity >= 3) first = kick.phase;
 
   return {
     bpm: Math.round(exactBpm * 100) / 100,
@@ -216,4 +219,48 @@ export function alignToTransients(pcm: Float32Array, sr: number, bpm: number, fi
   }
   void first;
   return { bpm: Math.round(top.bpm * 1000) / 1000, first: top.first };
+}
+
+// ---------- the kick ----------
+// A beat tracker and a comb over all transients line up with whatever is loudest on the beat
+// grid, which in a lot of house, afro and cumbia is the off-beat hat or a syncopated bass, half a
+// beat away from the kick. DJs line up kicks. So the grid's phase comes from the kick itself:
+// the moment a click starts while the sub (below 120 Hz) swells, folded over every beat of the
+// track; of the strongest such moments, the one with a kick's body (sub) after it.
+
+function onePole(pcm: Float32Array, sr: number, fc: number, high: boolean, order = 4): Float32Array {
+  const a = Math.exp(-2 * Math.PI * fc / sr); let x = Float32Array.from(pcm);
+  for (let o = 0; o < order; o++) { let y = 0, prev = 0; const out = new Float32Array(x.length);
+    for (let i = 0; i < x.length; i++) { y = (1 - a) * x[i] + a * y; out[i] = high ? x[i] - y : y; prev = x[i]; } x = out; }
+  return x;
+}
+function envOf(x: Float32Array, sr: number): { e: Float64Array; hop: number } {
+  const hop = Math.round(sr / 1000), e = new Float64Array(Math.floor(x.length / hop));
+  for (let k = 0; k < e.length; k++) { let s = 0; for (let i = k * hop; i < (k + 1) * hop; i++) s += x[i] * x[i]; e[k] = Math.sqrt(s / hop); }
+  return { e, hop };
+}
+export function kickPhase(pcm: Float32Array, sr: number, bpm: number): { phase: number; clarity: number } {
+  const sub = envOf(onePole(pcm, sr, 120, false), sr), clk = envOf(onePole(pcm, sr, 1500, true, 2), sr);
+  const hop = sub.hop, per = 60 / bpm, B = 400, fold = new Float64Array(B);
+  const rise = (e: Float64Array, i: number, w: number) => Math.max(0, e[i] - e[Math.max(0, i - w)]);
+  for (let i = 8; i < Math.min(sub.e.length, clk.e.length) - 16; i++) {
+    // a kick: the sub rises over the next ~15 ms while a click rises at the same moment
+    const r = rise(sub.e, Math.min(sub.e.length - 1, i + 15), 15) * rise(clk.e, i + 1, 3);
+    if (r <= 0) continue;
+    fold[Math.floor((((i * hop) / sr / per) % 1) * B) % B] += r;
+  }
+  const f2 = Array.from(fold, (_, i) => { let v = 0; for (let k = -3; k <= 3; k++) v += fold[(i + k + B) % B] * (4 - Math.abs(k)); return v; });
+  // how much sub (kick body) follows each phase: 5–40 ms after it, folded over the track
+  const body = new Float64Array(B), cnt = new Float64Array(B);
+  for (let i = 0; i < sub.e.length; i++) { const b = Math.floor((((i * hop) / sr / per) % 1) * B) % B; body[b] += sub.e[i]; cnt[b]++; }
+  for (let i = 0; i < B; i++) body[i] /= cnt[i] || 1;
+  const after = (b: number) => { const d0 = Math.round(0.005 / per * B), d1 = Math.round(0.04 / per * B); let s = 0; for (let d = d0; d <= d1; d++) s += body[(b + d) % B]; return s / (d1 - d0 + 1); };
+  // candidates: the strongest local peaks of the click-and-sub onsets; the kick is the one with a body after it
+  const peaks: number[] = [];
+  for (let i = 0; i < B; i++) if (f2[i] >= f2[(i + 1) % B] && f2[i] > f2[(i + B - 1) % B]) peaks.push(i);
+  peaks.sort((x, y) => f2[y] - f2[x]);
+  const top = peaks.slice(0, 3).filter((p) => f2[p] > f2[peaks[0]] * 0.25);
+  const best = top.reduce((b, p) => (f2[p] * after(p) > f2[b] * after(b) ? p : b), top[0]);
+  const mean = f2.reduce((s, v) => s + v, 0) / B;
+  return { phase: ((best + 0.5) / B) * per, clarity: f2[best] / mean };
 }

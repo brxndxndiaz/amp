@@ -12,7 +12,7 @@
  */
 import { analyse, toAnalysisPcm } from "./analysis/client";
 import { ANALYSIS_VERSION, type AnalysisResult, type FittedGrid } from "./analysis/types";
-import { alignToTransients } from "./analysis/grid";
+import { alignToTransients, kickPhase } from "./analysis/grid";
 import { Deck, SECONDS_PER_TURN, type Grid, type Loop } from "./deck/engine";
 import { Jog } from "./deck/jog";
 import { Midi, LEARN_ROWS, type MidiHost } from "./midi/midi";
@@ -376,6 +376,7 @@ function body(ch: Ch): string {
       <div class="right">
         <button type="button" class="mini vinyl" data-vinyl aria-label="jog mode: vinyl">VINYL</button>
         <button type="button" class="mini sync" data-sync>SYNC</button>
+        <button type="button" class="mini glide" data-glide title="tempo transition: both decks move together from the tempo they share now to this track's own tempo, over 8 bars, staying in step">GLIDE</button>
         <div class="fader" data-tempo aria-label="deck ${ch.toUpperCase()} tempo"><span class="track"></span><span class="zero"></span><span class="knob"></span></div>
         <span class="mono tiny muted">TEMPO</span>
       </div>
@@ -539,6 +540,7 @@ function buildScreen(): void {
     hold(inDeck(ch, "[data-cue]"), own(() => d().cueDown()), () => d().cueUp());
     press(inDeck(ch, "[data-play]"), own(() => d().playPause()));
     press(inDeck(ch, "[data-sync]"), own(() => sync(ch)));
+    press(inDeck(ch, "[data-glide]"), own(() => startGlide(ch)));
     press(inDeck(ch, "[data-vinyl]"), own(() => toggleVinyl(ch)));
     $$<HTMLElement>(`.head[data-ch="${ch}"] [data-mt]`).forEach((b) => press(b, own(() => toggleMasterTempo(ch))));
     $$<HTMLElement>(`.head[data-ch="${ch}"] [data-gridedit]`).forEach((b) => press(b, () => { gridOpen[ch] = !gridOpen[ch]; refresh(); }));
@@ -877,6 +879,45 @@ function wireOverview(c: HTMLCanvasElement, ch: Ch): void {
     go(e);
   });
   c.addEventListener("pointermove", (e) => { if (c.hasPointerCapture(e.pointerId)) go(e); });
+}
+
+// ---------- tempo transition (GLIDE) ----------
+// How DJs move between tracks of different tempos: the incoming track is first played at the
+// outgoing one's tempo (SYNC), then both are moved together, a little at a time, to the incoming
+// track's own tempo (a 123 into a 127 passes through 125 on the way). GLIDE does that move: over
+// 8 bars, both decks follow one tempo curve, so they stay in step the whole way; a deck that
+// isn't playing or isn't yours stays where it is.
+const GLIDE_BARS = 8;
+let glide: { ch: Ch; from: number; to: number; t0: number; dur: number; follow: boolean; ratio: number } | null = null;
+
+function startGlide(ch: Ch): void {
+  const me = decks[ch], them = decks[other(ch)];
+  if (!me.grid || !me.buf) { flashDeck(ch, "load a track with a beat grid first"); return; }
+  if (glide?.ch === ch) { glide = null; flashDeck(ch, "glide stopped"); refresh(); return; }
+  const from = tempoOf(me), to = me.grid.bpm;
+  if (Math.abs(from - to) < 0.05) { flashDeck(ch, "already at its own tempo"); return; }
+  const follow = them.playing && !!them.grid && mine(other(ch)) && Math.abs(tempoOf(them) * beatRatio(me, them) - from) < 0.2;
+  const avg = (from + to) / 2;
+  glide = { ch, from, to, t0: performance.now(), dur: (GLIDE_BARS * 4 * 60) / avg * 1000, follow, ratio: follow ? beatRatio(me, them) : 1 };
+  flashDeck(ch, `gliding ${from.toFixed(1)} → ${to.toFixed(1)} BPM over ${GLIDE_BARS} bars${follow ? ", deck " + other(ch).toUpperCase() + " with it" : ""}`);
+  refresh();
+}
+
+function stepGlide(): void {
+  const g = glide!;
+  const me = decks[g.ch], them = decks[other(g.ch)];
+  if (!me.grid) { glide = null; return; }
+  const x = Math.min(1, (performance.now() - g.t0) / g.dur);
+  const s = x * x * (3 - 2 * x);
+  const bpm = g.from + (g.to - g.from) * s;
+  const pitchFor = (d: Deck, target: number) => {
+    const pct = (target / d.grid!.bpm - 1) * 100;
+    while (Math.abs(pct) > d.tempoRange && d.tempoRange < 50) d.tempoRange = d.tempoRange === 8 ? 16 : 50;
+    return Math.round(pct * 1000) / 1000;
+  };
+  if (mine(g.ch)) me.setPitch(pitchFor(me, bpm));
+  if (g.follow && them.playing && them.grid && mine(other(g.ch))) them.setPitch(pitchFor(them, bpm / g.ratio));
+  if (x >= 1) { glide = null; refresh(); }
 }
 
 // ---------- sync and phase ----------
@@ -1221,6 +1262,8 @@ function editGrid(ch: Ch, what: GridEdit, fine = false): void {
     for (let c = 0; c < buf.numberOfChannels; c++) { const x = buf.getChannelData(c); for (let i = 0; i < x.length; i++) mono[i] += x[i] / buf.numberOfChannels; }
     const old = d.grid;
     const fit = alignToTransients(mono, sr, old.bpm, old.first);
+    const kick = kickPhase(mono, sr, fit.bpm);
+    if (kick.clarity >= 3) fit.first = kick.phase;
     const p2 = 60 / fit.bpm, pos2 = d.position();
     // keep the 1 where it was nearest the playhead
     const oldPer = 60 / old.bpm, k = Math.round((pos2 - old.first) / oldPer), bar = (((k - old.downbeat) % 4) + 4) % 4;
@@ -2289,7 +2332,7 @@ const KEYS_SHEET = (() => {
   const hot = (ch: Ch) => [0, 1, 2, 3].map((i) => k(ch, "h" + i)).join("</kbd> <kbd>");
   const one = (what: string, keys: string) => `<tr><td>${what}</td><td colspan="2">${keys}</td></tr>`;
   return `<table class="keys mono small"><thead><tr><th></th><th class="a">DECK A</th><th class="b">DECK B</th></tr></thead><tbody>
-    ${row("play / pause", k("a", "play"), k("b", "play"))}${row("cue (hold to preview)", k("a", "cue"), k("b", "cue"))}${row("sync", k("a", "sync"), k("b", "sync"))}${row("master tempo (key lock)", k("a", "mt"), k("b", "mt"))}
+    ${row("play / pause", k("a", "play"), k("b", "play"))}${row("cue (hold to preview)", k("a", "cue"), k("b", "cue"))}${row("sync", k("a", "sync"), k("b", "sync"))}${row("glide to this track's tempo", "⇧" + k("a", "sync"), "⇧" + k("b", "sync"))}${row("master tempo (key lock)", k("a", "mt"), k("b", "mt"))}
     ${row("hot cues 1–4", hot("a"), hot("b"))}${row("nudge back · ahead (hold)", k("a", "back") + "</kbd> <kbd>" + k("a", "fwd"), k("b", "back") + "</kbd> <kbd>" + k("b", "fwd"))}
     ${row("tempo − · + (⇧ ×10)", k("a", "down") + "</kbd> <kbd>" + k("a", "up"), k("b", "down") + "</kbd> <kbd>" + k("b", "up"))}
     ${row("4-beat loop", k("a", "loop"), k("b", "loop"))}${row("headphones cue", k("a", "pfl"), k("b", "pfl"))}
@@ -2395,7 +2438,8 @@ function wireKeys(): void {
       if (what === "back" || what === "fwd") { held.add(e.code); nudge(ch, what === "fwd" ? 1 : -1, e.shiftKey); return; }
       if (e.repeat && what !== "down" && what !== "up") return; // a held key doesn't keep toggling
       if (cur !== ch && !listening()) selectDeck(ch);
-      if (what === "play" || what === "cue" || what === "sync") midiHost.press(ch, what, true);
+      if (what === "sync" && e.shiftKey) { if (mine(ch)) startGlide(ch); }
+      else if (what === "play" || what === "cue" || what === "sync") midiHost.press(ch, what, true);
       else if (what === "pfl") midiHost.press(ch, "pfl", true);
       else if (what === "loop") midiHost.loop(ch, 4);
       else if (what === "mt") { if (!listening() && mine(ch)) toggleMasterTempo(ch); }
@@ -2672,6 +2716,7 @@ function refresh(): void {
 let lastSize = "";
 function frame(): void {
   session?.frame();
+  if (glide) stepGlide();
   midi?.updateLeds();
   if (decks) {
     // After a rotation or resize, fader knobs need placing again.
