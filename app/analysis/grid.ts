@@ -59,6 +59,11 @@ export function fitGrid(ticks: number[], bpm: number, confidence: number, pcm: F
     if (tried.fit >= exact.fit - 0.03) { exactBpm = round; period = 60 / round; origin = tried.origin; fit = tried.fit; break; }
   }
   let first = ((origin % period) + period) % period;
+  // Beat trackers often hear fast music at half speed (drum & bass at 87, footwork at 80), and half
+  // of 174 is still inside the DJ range. Decide the octave from the kick and snare themselves.
+  const oct = octave(pcm, sr, exactBpm, first);
+  if (oct !== 1) { exactBpm *= oct; period /= oct; }
+  const broken = oct === 2 || exactBpm >= 160;
   // Beat trackers sometimes lock onto the off-beat (the hats). In dance music
   // the kick is on the beat, so keep whichever phase has more low end.
   if (lowOnsets(pcm, sr, first + period / 2, period) > lowOnsets(pcm, sr, first, period) * 1.15) {
@@ -70,6 +75,10 @@ export function fitGrid(ticks: number[], bpm: number, confidence: number, pcm: F
   // and the grid's beat on the kick, not the hat
   const kick = kickPhase(pcm, sr, exactBpm);
   if (kick.clarity >= 3) first = kick.phase;
+  // In broken beats (drum & bass, jungle, footwork) kicks fall between beats as often as on
+  // them, so the kick alone can put the grid half a beat out. The backbeat (snare, clap) is on the beat.
+  // (Only there: in house the off-beat bass and hats would fool it.)
+  if (broken && backbeatOff(pcm, sr, exactBpm, first)) first = (first + period / 2) % period;
 
   return {
     bpm: Math.round(exactBpm * 100) / 100,
@@ -103,6 +112,55 @@ function downbeat(pcm: Float32Array, sr: number, first: number, period: number):
     prev = e;
   }
   return score.indexOf(Math.max(...score));
+}
+
+/**
+ * Is the beat tracker's tempo the track's tempo, or half of it? Beat trackers often hear fast music
+ * at half speed (drum & bass at 87, footwork at 80), and half of 174 is still in the DJ range.
+ * Count the drum hits (kick and snare: under ~1.5 kHz, so not the hats, which run in eighths and
+ * sixteenths in nearly everything) per beat of that tempo, in the parts where the drums play.
+ * Hip-hop at 90 has a kick or snare about once a beat; drum & bass heard at 87 has two or more.
+ */
+export const OCTAVE_HITS = 2;
+export function drumHitsPerBeat(pcm: Float32Array, sr: number, bpm: number): number {
+  const env = onsets(onePole(pcm, sr, 700, false, 4), sr), rate = sr / Math.round(sr / ONSET_RATE);
+  const sorted = Float32Array.from(env).sort(), strong = sorted[Math.floor(sorted.length * 0.995)] || 1;
+  // hits: peaks over a third of a strong hit, at least 120 ms apart (a kick's click and body are one hit)
+  const hits: number[] = []; const gap = Math.round(0.12 * rate);
+  for (let i = 1; i < env.length - 1; i++) if (env[i] > strong / 3 && env[i] >= env[i - 1] && env[i] > env[i + 1] && (!hits.length || i - hits[hits.length - 1] >= gap)) hits.push(i);
+  // per bar of the tracker's tempo, and only the busier half of the bars (the drums, not the intro)
+  const bar = Math.round((4 * 60 / bpm) * rate), counts: number[] = [];
+  for (let b = 0, h = 0; (b + 1) * bar <= env.length; b++) { let c = 0; while (h < hits.length && hits[h] < (b + 1) * bar) { if (hits[h] >= b * bar) c++; h++; } counts.push(c); }
+  counts.sort((a, b) => b - a);
+  const top = counts.slice(0, Math.max(1, Math.floor(counts.length / 2)));
+  return top.reduce((a, b) => a + b, 0) / top.length / 4;
+}
+export function octave(pcm: Float32Array, sr: number, bpm: number, _first = 0): 1 | 2 {
+  if (bpm * 2 > 185) return 1;
+  const h = drumHitsPerBeat(pcm, sr, bpm);
+  return h >= OCTAVE_HITS ? 2 : 1;
+}
+/** True when the snares and claps land halfway between the grid's beats instead of on them. */
+export function backbeatOff(pcm: Float32Array, sr: number, bpm: number, first: number): boolean {
+  const kick = onsets(onePole(pcm, sr, 120, false, 4), sr), snare = onsets(onePole(onePole(pcm, sr, 1200, false, 4), sr, 180, true, 2), sr);
+  const rate = sr / Math.round(sr / ONSET_RATE), per = 60 / bpm;
+  // a snare hit is a rise in the snare band that isn't a kick's click
+  const at = (t: number) => { const c = Math.round(t * rate); let s = 0, k = 0; for (let i = c - 3; i <= c + 3; i++) if (i > 0 && i < snare.length) { s = Math.max(s, snare[i]); k = Math.max(k, kick[i]); } return k > 1.5 ? 0 : s; };
+  const kickAt = (t: number) => { const c = Math.round(t * rate); let k = 0; for (let i = c - 3; i <= c + 3; i++) if (i > 0 && i < kick.length) k = Math.max(k, kick[i]); return k; };
+  let on = 0, off = 0, kOn = 0, kOff = 0;
+  for (let t = first + per; t + per < pcm.length / sr; t += per) { on += at(t); off += at(t + per / 2); kOn += kickAt(t); kOff += kickAt(t + per / 2); }
+  // when the kicks clearly sit on the beat (four to the floor), the snare has to say so clearly to move it;
+  // when they're spread over beats and half-beats (broken beats), the snare decides
+  return kOff > 0.5 * kOn ? off > 1.05 * on : off > 1.5 * on;
+}
+
+/** Rises in level every 5 ms, against the band's typical level (linear, so a band's leak from another stays small). */
+function onsets(x: Float32Array, sr: number): Float32Array {
+  const hop = Math.round(sr / ONSET_RATE), n = Math.floor(x.length / hop), env = new Float32Array(n), e = new Float64Array(n);
+  let mean = 0;
+  for (let f = 0; f < n; f++) { let v = 0; for (let i = f * hop; i < (f + 1) * hop; i++) v += x[i] * x[i]; e[f] = Math.sqrt(v / hop); mean += e[f] / n; }
+  for (let f = 1; f < n; f++) env[f] = Math.min(8, Math.max(0, e[f] - e[f - 1]) / (mean + 1e-9));
+  return env;
 }
 
 /** Rise in low-end energy (under ~150 Hz) right at each beat of a grid. */

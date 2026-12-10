@@ -12,7 +12,7 @@ export interface FittedGrid extends Grid {
 }
 
 /** Bumped when analysis changes, so tracks analysed before are analysed again. */
-export const ANALYSIS_VERSION = 4;
+export const ANALYSIS_VERSION = 5;
 
 export interface AnalysisResult {
   /** ANALYSIS_VERSION when this was made (none: version 1). */
