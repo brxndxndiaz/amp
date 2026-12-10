@@ -18,7 +18,7 @@
     const s = amp.session;
     return {
       playing: d.playing,
-      loop: !!d.loop, loopIn: d.loopIn !== null, last: !!d.lastLoop, slip: d.slip, q: d.quantize,
+      rev: d.reverse && !d.censoring, censor: d.censoring, loop: !!d.loop, loopIn: d.loopIn !== null, last: !!d.lastLoop, slip: d.slip, q: d.quantize,
       loopLen: d.loop ? (d.loop.beats ? (d.loop.beats >= 1 ? String(Math.round(d.loop.beats * 100) / 100) : `1/${Math.round(1 / d.loop.beats)}`) : "∞") : "",
       vinyl: amp.bay.jogs[ch].mode === "vinyl",
       pitchAt: (d.pitch / d.tempoRange + 1) / 2,
@@ -75,6 +75,8 @@
     <span class="mono tiny looplen" data-looplen>{view.loopLen}</span>
     <button type="button" class="mini" data-loopdouble aria-label="double the loop" use:press={() => controls.press(ch, "loopDouble", true)} disabled={!view.loop}>2×</button>
     <button type="button" class="mini" class:on={view.slip} aria-pressed={view.slip} data-slip title="slip: loops and scratches play over the track; let go and it carries on where it would have been" use:press={() => controls.press(ch, "slip", true)}>SLIP</button>
+    <button type="button" class="mini" class:on={view.rev} aria-pressed={view.rev} data-reverse title="reverse: play backwards" use:press={() => controls.press(ch, "reverse", true)}>REV</button>
+    <button type="button" class="mini" class:on={view.censor} data-censor title="censor: backwards while held, then on from where the track would be" use:hold={{ down: () => controls.press(ch, "censor", true), up: () => controls.press(ch, "censor", false) }}>CENSOR</button>
     <button type="button" class="mini" class:on={view.q} aria-pressed={view.q} data-quantize title="quantize: cues and loops land on the beat" use:press={() => controls.press(ch, "quantize", true)}>Q</button>
   </div>
   <PadRow {ch} row={1} {pick} />

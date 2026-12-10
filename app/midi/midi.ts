@@ -66,6 +66,8 @@ export const LEARN_ROWS: LearnRow[] = (["a", "b"] as Ch[]).flatMap((ch): LearnRo
     { key: `loopDouble:${ch}`, label: `${D} LOOP 2×`, bind: { k: "button", b: "loopDouble", ch } },
     { key: `slip:${ch}`, label: `${D} SLIP`, bind: { k: "button", b: "slip", ch } },
     { key: `quantize:${ch}`, label: `${D} QUANTIZE`, bind: { k: "button", b: "quantize", ch } },
+    { key: `reverse:${ch}`, label: `${D} REVERSE`, bind: { k: "button", b: "reverse", ch } },
+    { key: `censor:${ch}`, label: `${D} CENSOR (hold)`, bind: { k: "button", b: "censor", ch } },
     ...[0, 1, 2, 3].map((i): LearnRow => ({ key: `hot${i}:${ch}`, label: `${D} HOT CUE ${"ABCD"[i]}`, bind: { k: "hot", i, ch } })),
     ...[1, 2, 4, 8].map((beats): LearnRow => ({ key: `loop${beats}:${ch}`, label: `${D} LOOP ${beats}`, bind: { k: "loop", beats, ch } })),
     // Pads that follow the deck's pad mode (chosen on screen, or with the mode rows below).
@@ -246,8 +248,8 @@ export class Midi {
     const down = value > 0;
     switch (b.k) {
       case "button":
-        if (!h.plays(b.ch) && b.b !== "pfl" && !(b.b === "cue" && !down)) return;
-        if (b.b === "cue") h.press(b.ch, "cue", down);
+        if (!h.plays(b.ch) && b.b !== "pfl" && !((b.b === "cue" || b.b === "censor") && !down)) return;
+        if (b.b === "cue" || b.b === "censor") h.press(b.ch, b.b, down);
         else if (down) h.press(b.ch, b.b, true);
         return;
       case "hot": if (down && h.plays(b.ch)) h.hot(b.ch, b.i); return;

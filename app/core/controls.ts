@@ -45,6 +45,7 @@ export class Controls implements MidiHost {
     if (b === "pfl") { if (down) this.pfl(ch); return; }
     const d = this.deck(ch);
     if (b === "cue" && !down) { d.cueUp(); return; } // a release always lands
+    if (b === "censor" && !down) { d.censorUp(); return; }
     if (!down || !this.amp.mine(ch)) return;
     if (b === "play") d.playPause();
     else if (b === "cue") d.cueDown();
@@ -57,6 +58,8 @@ export class Controls implements MidiHost {
     else if (b === "loopDouble") d.scaleLoop(2);
     else if (b === "slip") d.setSlip(!d.slip);
     else if (b === "quantize") d.setQuantize(!d.quantize);
+    else if (b === "reverse") d.setReverse(!d.reverse);
+    else if (b === "censor") d.censorDown();
   }
 
   play(ch: Ch): void { this.press(ch, "play", true); }
@@ -402,6 +405,8 @@ export class Controls implements MidiHost {
         if (b.b === "reloop") return !!d.loop || !!d.lastLoop;
         if (b.b === "slip") return d.slip;
         if (b.b === "quantize") return d.quantize;
+        if (b.b === "reverse") return d.reverse && !d.censoring;
+        if (b.b === "censor") return d.censoring;
         return false;
       case "hot": return d.hotCues[b.i] !== null;
       case "loop": return d.loop?.beats === b.beats;

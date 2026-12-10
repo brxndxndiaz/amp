@@ -112,6 +112,10 @@ export class Deck {
   /** KEY SHIFT: semitones up or down (to 10 cents), whatever the tempo (through the same pitch shifter as MASTER TEMPO). */
   keyShift = 0;
   loop: Loop | null = null;
+  /** REV: the track plays backwards. */
+  reverse = false;
+  /** CENSOR held: backwards, and where the track would be, to go back to on letting go. */
+  private censor: { pos: number; at: number; speed: number } | null = null;
   /** QUANTIZE: cues and loop points land on the beat (on by default, as on a CDJ). */
   quantize = true;
   /**
@@ -210,6 +214,11 @@ export class Deck {
     return (1 + this.pitch / 100) * (1 + this.bend);
   }
 
+  /** Speed with direction: backwards while REV (or CENSOR) is on. */
+  get velocity(): number {
+    return this.reverse ? -this.rate : this.rate;
+  }
+
   get beatLength(): number {
     return this.grid ? 60 / this.grid.bpm : 0;
   }
@@ -232,6 +241,8 @@ export class Deck {
     this.loopIn = null;
     this.lastLoop = null;
     this.shadow = null;
+    this.reverse = false;
+    this.censor = null;
     this.hotCues = noCues();
     this.cue = grid ? grid.first : 0;
     this.anchor(this.cue, 0);
@@ -255,7 +266,7 @@ export class Deck {
     this.fullDuration = final ? buffer.duration : Math.max(this.fullDuration, buffer.duration);
     this.stalled = false;
     this.buildReversed();
-    if (wasStalled) this.run(pos, this.playing ? this.rate : 0);
+    if (wasStalled) this.run(pos, this.playing ? this.velocity : 0);
     else if (this.src && this.speed !== 0) this.run(pos, this.speed);
     this.onChange();
   }
@@ -379,8 +390,8 @@ export class Deck {
       return;
     }
     this.playing = !this.playing;
-    if (this.shadow) this.shadow = { pos: this.slipPosition()!, at: this.ctx.currentTime, speed: this.playing ? this.rate : 0 };
-    this.run(this.position(), this.playing ? this.rate : 0);
+    if (this.shadow) this.shadow = { pos: this.slipPosition()!, at: this.ctx.currentTime, speed: this.playing ? this.velocity : 0 };
+    this.run(this.position(), this.playing ? this.velocity : 0);
     this.onChange();
   }
 
@@ -420,7 +431,7 @@ export class Deck {
     if (at === null) {
       this.hotCues[i] = this.snap(this.position());
     } else {
-      this.run(at, this.playing ? this.rate : 0);
+      this.run(at, this.playing ? this.velocity : 0);
     }
     this.onChange();
   }
@@ -433,7 +444,7 @@ export class Deck {
   /** Move to `pos` and carry on as before (playing or not): sync uses this. */
   jump(pos: number): void {
     if (!this.buf) return;
-    this.run(Math.max(0, Math.min(this.duration, pos)), this.playing ? this.rate : 0);
+    this.run(Math.max(0, Math.min(this.duration, pos)), this.playing ? this.velocity : 0);
     this.onChange();
   }
 
@@ -574,6 +585,39 @@ export class Deck {
     this.setLoop({ start, end: Math.min(this.duration, start + beats * this.beatLength), beats }, pos);
   }
 
+  /** REV: play backwards (or forwards again) from here. */
+  setReverse(on: boolean): void {
+    if (!this.buf || on === this.reverse) return;
+    this.reverse = on;
+    if (on && this.loop) { this.loop = null; if (this.src && !this.srcReversed) this.src.loop = false; }
+    if (this.playing && !this.scratching) this.run(this.position(), this.velocity);
+    this.onChange();
+  }
+
+  /**
+   * CENSOR: backwards for as long as it's held; let go and the track plays on from where
+   * it would have been (as with SLIP, whatever SLIP says).
+   */
+  censorDown(): void {
+    if (!this.buf || !this.playing || this.censor) return;
+    this.censor = { pos: this.position(), at: this.ctx.currentTime, speed: this.rate };
+    this.setReverse(true);
+  }
+
+  censorUp(): void {
+    const c = this.censor;
+    if (!c) return;
+    this.censor = null;
+    this.reverse = false;
+    const pos = Math.max(0, Math.min(this.duration, c.pos + (this.ctx.currentTime - c.at) * c.speed));
+    this.run(pos, this.playing ? this.rate : 0);
+    this.onChange();
+  }
+
+  get censoring(): boolean {
+    return !!this.censor;
+  }
+
   /** LOOP IN: the loop's start, here (on the beat with QUANTIZE). */
   setLoopIn(): void {
     if (!this.buf) return;
@@ -601,7 +645,7 @@ export class Deck {
     if (!l) return;
     this.startSlip();
     this.loop = { ...l };
-    this.run(l.start, this.playing ? this.rate : 0);
+    this.run(l.start, this.playing ? this.velocity : 0);
     this.onChange();
   }
 
@@ -672,7 +716,7 @@ export class Deck {
     const p = this.slipPosition();
     this.shadow = null;
     if (p === null) return false;
-    this.run(p, this.playing ? this.rate : 0);
+    this.run(p, this.playing ? this.velocity : 0);
     return true;
   }
 
@@ -703,7 +747,7 @@ export class Deck {
     if (!this.scratching) return;
     this.scratching = false;
     this.playing = this.wasPlaying;
-    if (this.loop || !this.endSlip()) this.run(this.position(), this.playing ? this.rate : 0);
+    if (this.loop || !this.endSlip()) this.run(this.position(), this.playing ? this.velocity : 0);
     this.onChange();
   }
 
@@ -736,7 +780,7 @@ export class Deck {
     if (this.shadow && !this.scratching) { const p = this.slipPosition()!; this.shadow = { pos: p, at: this.ctx.currentTime, speed: this.rate }; }
     if (!this.src || this.scratching || !(this.playing || this.previewing)) return;
     const pos = this.position();
-    this.anchor(pos, this.rate);
+    this.anchor(pos, this.velocity);
     this.src.playbackRate.setValueAtTime(this.rate, this.ctx.currentTime);
     if (this.srcLocked) this.lockPitch(this.rate);
   }
