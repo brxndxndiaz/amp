@@ -525,7 +525,8 @@ function buildScreen(): void {
   </div>
 </main>`;
 
-  $$("[data-tab]").forEach((b) => press(b, () => { tab = b.dataset.tab as typeof tab; showTab(); }));
+  // the tab buttons only: <main> carries data-tab too, and a press handler on it would swallow every click in the app
+  $$("button[data-tab]").forEach((b) => press(b, () => { tab = b.dataset.tab as typeof tab; showTab(); }));
   wireZoom();
   wireKeys();
   wireSocial();
