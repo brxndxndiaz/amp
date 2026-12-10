@@ -13,7 +13,7 @@ import { parseRekordbox, rbKey, type RbTrack } from "./rekordbox";
 import { driveFetch } from "../sources/gdrive";
 import type { PickedFile } from "../sources/dropbox";
 import type { FittedGrid } from "../analysis/types";
-import { HOT_CUES } from "../deck/engine";
+import { HOT_CUES, HOT_COLORS, type HotMeta } from "../deck/engine";
 import { durationOf, fileName, isCrate, keyRank, label, limiter, rowBpm, rowKey, type Track } from "./track";
 
 /** What the library needs from the rest of amp. */
@@ -173,8 +173,9 @@ export class Library {
     // Hot cues set in Serato come with the track onto amp's pads, unless you've set your own here.
     if (tags.hotCues && !hasHotCues(t)) {
       const hot: (number | null)[] = Array<number | null>(HOT_CUES).fill(null);
-      for (const c of tags.hotCues) if (c.pad < hot.length) hot[c.pad] = c.at;
-      if (hot.some((h) => h !== null)) { t.hot = hot; this.host.cuesFound(t); }
+      const meta: (HotMeta | null)[] = Array<HotMeta | null>(HOT_CUES).fill(null);
+      for (const c of tags.hotCues) if (c.pad < hot.length) { hot[c.pad] = c.at; meta[c.pad] = { color: c.color ?? HOT_COLORS[c.pad % 8], ...(c.name ? { label: c.name.slice(0, 24) } : {}) }; }
+      if (hot.some((h) => h !== null)) { t.hot = hot; t.hotMeta = meta; this.host.cuesFound(t); }
     }
     t.tagsV = TAGS_VERSION;
     this.remember(t);
@@ -188,7 +189,7 @@ export class Library {
     if (!t.key || isCrate(t)) return;
     const rec: SavedTrack = {
       id: t.id, key: t.key, name: t.name, source: t.source, path: t.path, size: t.size, title: t.title, artist: t.artist, album: t.album,
-      cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, tagsV: t.tagsV, added: t.added ?? Date.now(),
+      cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, hotMeta: t.hotMeta, tagsV: t.tagsV, added: t.added ?? Date.now(),
     };
     void saveTrack(rec);
     t.updated = Date.now();

@@ -17,7 +17,7 @@ export interface Tags {
   /** Length in seconds, from the file's header (MP3), before decoding. */
   duration?: number;
   /** Hot cues another DJ app wrote into the file (Serato), by pad: 0 = A. Seconds. */
-  hotCues?: { pad: number; at: number; name?: string }[];
+  hotCues?: { pad: number; at: number; name?: string; color?: string }[];
 }
 
 /** Bump when tag reading learns something new, so tracks read before are read again. */
@@ -342,7 +342,9 @@ function seratoPayload(p: Uint8Array): Tags["hotCues"] | undefined {
         const pad = d[o + 1], ms = dv.getUint32(o + 2);
         const ne = d.indexOf(0, o + 12);
         const label = ne > o + 12 ? utf8.decode(d.subarray(o + 12, ne)) : undefined;
-        cues.push({ pad, at: ms / 1000, name: label });
+        // the cue's colour as Serato stores it: three bytes after the position's padding
+        const color = "#" + [d[o + 7], d[o + 8], d[o + 9]].map((v) => v.toString(16).padStart(2, "0")).join("");
+        cues.push({ pad, at: ms / 1000, name: label, ...(color !== "#000000" ? { color } : {}) });
       }
       o += len;
     }

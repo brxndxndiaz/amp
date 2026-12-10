@@ -604,3 +604,21 @@ main[data-one="1"] .looprow .mini{width:auto;height:26px}
 .xcurve{display:inline-flex;margin-left:auto;margin-right:8px}
 .xcurve .segb{height:22px;padding:0 7px;font-size:10px}
 .xrow{gap:8px;align-items:center}
+
+/* hot cues: each in its own colour; the colour and name editor */
+.pad.set[style*="--pc"]{background:color-mix(in srgb,var(--pc) 20%,#141418);color:var(--pc);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pc) 55%,transparent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hotedit{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px;margin:4px 0;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.hotedit input{flex:1 1 90px;min-width:0;height:30px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:0 8px}
+.hotedit .swatches{display:flex;gap:4px}
+.swatch{width:22px;height:22px;border-radius:50%;border:2px solid transparent}
+.swatch.on{border-color:var(--fg)}
+.hotedit .mini{width:auto;padding:0 8px;height:30px}
+.padbar .padshift{white-space:nowrap}
+.padbar :is([data-hotpage],[data-hotedit]){width:auto;flex:none;padding:0 7px}
+main[data-one="1"] .padbar .padshift{width:auto;flex:none;padding:0 6px}
+main[data-layout=booth]:not([data-one="1"]) .padbar{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+main[data-layout=booth]:not([data-one="1"]) .padbar .padmode{grid-column:1/-1}
+main[data-layout=booth]:not([data-one="1"]) .padbar .padshift{width:100%;padding:0 2px}
+main[data-one="1"] .padbar{gap:3px}
+main[data-one="1"] .padbar .padshift{padding:0 4px;font-size:9px;letter-spacing:0}
+main[data-one="1"] .padbar .padmode{min-width:58px;padding:0 5px}

@@ -133,7 +133,7 @@ function drawLane(g: CanvasRenderingContext2D, lane: Lane, x0: number, y0: numbe
     if (text) label(g, text, x + 6 * dpr, y0 + h - 3 * dpr, dpr, color, "left");
   };
   marker(deck.cue, palette.accent);
-  deck.hotCues.forEach((t, i) => t !== null && marker(t, "#F2B544", "ABCD"[i]));
+  deck.hotCues.forEach((t, i) => t !== null && marker(t, deck.hotMeta[i]?.color ?? "#F2B544", deck.hotMeta[i]?.label?.slice(0, 10) || "ABCDEFGHIJKLMNOP"[i]));
   // The lane's name, on a dark tag so it reads over the waveform.
   g.font = `400 ${10 * dpr}px "JetBrains Mono", monospace`;
   const tw = g.measureText(lane.label).width;

@@ -170,7 +170,13 @@ export class Controls implements MidiHost {
     if (!down || !this.plays(ch)) return;
     const d = this.deck(ch);
     switch (mode) {
-      case "hot": if (shift) d.clearHotCue(i); else d.hotCue(i); break;
+      case "hot": {
+        const k = i + 8 * this.amp.ui.hotPage[ch];
+        if (shift) d.clearHotCue(k);
+        else if (this.amp.ui.hotEdit[ch] && d.hotCues[k] !== null) this.amp.ui.hotOpen = { ch, i: k };
+        else d.hotCue(k);
+        break;
+      }
       case "loop": d.toggleLoop(LOOP_BEATS[i]); break;
       case "jump": {
         if (shift && i >= 6) { this.stepJump(ch, i === 7 ? 1 : -1); return; }
@@ -201,6 +207,11 @@ export class Controls implements MidiHost {
   /** KEY SHIFT by semitones (0 is the track's own key). */
   keyShift(ch: Ch, semitones: number): void {
     if (this.plays(ch)) void this.deck(ch).setKeyShift(semitones);
+  }
+
+  /** A hot cue's colour or name. */
+  editHotCue(ch: Ch, i: number, change: { color?: string; label?: string }): void {
+    if (this.plays(ch)) { this.deck(ch).editHotCue(i, change); this.done(); }
   }
 
   /** Fine key: up or down by 10 cents. */
@@ -420,7 +431,7 @@ export class Controls implements MidiHost {
     if (mode && mode !== now) return false;
     const d = this.deck(ch), m = mode ?? now;
     switch (m) {
-      case "hot": return d.hotCues[i] != null;
+      case "hot": return d.hotCues[i + 8 * this.amp.ui.hotPage[ch]] != null;
       case "loop": return !!d.loop && Math.abs(d.loop.beats - (mode ? LOOP_BEATS[i] : [1, 2, 4, 8][i])) < 1e-6;
       case "jump": return !!d.grid;
       case "padfx1": case "padfx2": { const h = this.amp.fx.held[ch]; return !!h && h.mode === m && h.i === i; }

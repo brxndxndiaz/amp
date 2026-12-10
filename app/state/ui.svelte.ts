@@ -51,6 +51,12 @@ export class Ui {
   jumpScale = $state<Record<Ch, number>>({ a: 1, b: 1 });
   /** The deck whose pad mode menu is open. */
   padMenu = $state<Ch | null>(null);
+  /** Which eight of the sixteen hot cues the pads show: 0 (A–H) or 1 (I–P). */
+  hotPage = $state<Record<Ch, 0 | 1>>({ a: 0, b: 0 });
+  /** EDIT on a deck's hot cue pads: a set pad opens its colour and name instead of jumping. */
+  hotEdit = $state<Record<Ch, boolean>>({ a: false, b: false });
+  /** The hot cue whose colour and name are open. */
+  hotOpen = $state<{ ch: Ch; i: number } | null>(null);
   /** SHIFT held on screen: pads clear, stop or step instead. */
   shift = $state(false);
   /** The track picked with the arrow keys in BROWSE. */

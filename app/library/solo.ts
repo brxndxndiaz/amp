@@ -4,14 +4,14 @@
  * left off.
  */
 import { saveSession, savedSession } from "./store";
-import type { Loop } from "../deck/engine";
+import type { HotMeta, Loop } from "../deck/engine";
 import type { DeckBay } from "../deck/bay";
 import type { ChannelState, Ch, Mixer } from "../mix/mixer";
 import type { Library } from "./library.svelte";
 import type { FxRack, FxSnap } from "../fx/rack.svelte";
 
 interface SoloState {
-  decks: Partial<Record<Ch, { id: string; pos: number; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null; key?: number }>>;
+  decks: Partial<Record<Ch, { id: string; pos: number; pitch: number; cue: number; hot: (number | null)[]; hm?: (HotMeta | null)[]; loop: Loop | null; key?: number }>>;
   /** The effects as they were set (none on, nothing held). */
   fx?: FxSnap;
   mix: { a: ChannelState; b: ChannelState; x: number; xc?: number; phones: { mix: number; level: number } };
@@ -50,8 +50,8 @@ export class Solo {
       const t = this.bay.loaded[ch], d = this.bay.decks[ch];
       if (!t || !d.buf) continue;
       const src = this.bay.sourceOf(t);
-      state.decks[ch] = { id: src.id, pos: d.position(), pitch: d.pitch, cue: d.cue, hot: [...d.hotCues], loop: d.loop ? { ...d.loop } : null, key: d.keyShift };
-      if (src.cue !== d.cue || JSON.stringify(src.hot) !== JSON.stringify(d.hotCues)) { src.cue = d.cue; src.hot = [...d.hotCues]; this.library.remember(src); }
+      state.decks[ch] = { id: src.id, pos: d.position(), pitch: d.pitch, cue: d.cue, hot: [...d.hotCues], hm: d.hotMeta.map((m) => (m ? { ...m } : null)), loop: d.loop ? { ...d.loop } : null, key: d.keyShift };
+      if (src.cue !== d.cue || JSON.stringify(src.hot) !== JSON.stringify(d.hotCues) || JSON.stringify(src.hotMeta ?? null) !== JSON.stringify(d.hotMeta)) { src.cue = d.cue; src.hot = [...d.hotCues]; src.hotMeta = d.hotMeta.map((m) => (m ? { ...m } : null)); this.library.remember(src); }
     }
     try { localStorage.setItem(LOCAL, JSON.stringify(state)); } catch { /* storage off: IndexedDB only */ }
     void saveSession(state);
@@ -78,7 +78,7 @@ export class Solo {
         if (!d || !t || !t.read || this.bay.loaded[ch]) return;
         try {
           this.bay.put(ch, t, await this.bay.audioFor(t));
-          this.bay.decks[ch].follow({ pos: d.pos, speed: 0, playing: false, pitch: d.pitch, cue: d.cue, hot: d.hot, loop: d.loop, key: d.key ?? 0 });
+          this.bay.decks[ch].follow({ pos: d.pos, speed: 0, playing: false, pitch: d.pitch, cue: d.cue, hot: d.hot, hm: d.hm, loop: d.loop, key: d.key ?? 0 });
         } catch { /* that track isn't here any more */ }
       }));
     } finally {

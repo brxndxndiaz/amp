@@ -23,7 +23,7 @@
 import { createClient } from "@tapedb/tapedb";
 
 import schema from "../../tapedb.schema";
-import type { Deck, Loop } from "../deck/engine";
+import type { Deck, HotMeta, Loop } from "../deck/engine";
 import type { Ch, ChannelState, Mixer } from "../mix/mixer";
 import type { FxSnap } from "../fx/rack.svelte";
 import { serverNow, startClock } from "../sync/clock";
@@ -53,6 +53,8 @@ export interface DeckSnap {
   key?: number;
   cue: number;
   hot: (number | null)[];
+  /** Hot cues' colours, names and saved loops. Absent from older phones. */
+  hm?: (HotMeta | null)[];
   loop: Loop | null;
   track: TrackRef | null;
 }
@@ -413,6 +415,7 @@ export class RoomSession {
       key: d.keyShift,
       cue: d.cue,
       hot: [...d.hotCues],
+      hm: d.hotMeta.map((m) => (m ? { ...m } : null)),
       loop: d.loop ? { ...d.loop } : null,
       track: this.host.trackOn(ch),
     };
@@ -610,7 +613,7 @@ export class RoomSession {
     pos = Math.max(0, Math.min(d.duration, pos));
     const atEnd = snap.speed > 0 && pos >= d.duration;
     if (typeof snap.mt === "boolean" && snap.mt !== d.masterTempo) void d.setMasterTempo(snap.mt);
-    d.follow({ pos, speed: atEnd ? 0 : snap.speed, playing: atEnd ? false : snap.playing, pitch: snap.pitch, cue: snap.cue, hot: snap.hot ?? [], loop: snap.loop, key: snap.key });
+    d.follow({ pos, speed: atEnd ? 0 : snap.speed, playing: atEnd ? false : snap.playing, pitch: snap.pitch, cue: snap.cue, hot: snap.hot ?? [], hm: snap.hm, loop: snap.loop, key: snap.key });
   }
 
   /** Followers: apply what is due and correct drift. */

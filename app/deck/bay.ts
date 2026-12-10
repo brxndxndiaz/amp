@@ -3,7 +3,7 @@
  * (from this device, or streamed from the room), and passing a track's grid and
  * cues to the deck that holds it.
  */
-import { Deck } from "./engine";
+import { Deck, HOT_CUES, HOT_COLORS, cleanMeta, type HotMeta } from "./engine";
 import { Jog } from "./jog";
 import { decodeFast, streamDecode, whole, type DeckAudio } from "./audio";
 import { downloadAnalysis } from "../room/crate";
@@ -74,7 +74,7 @@ export class DeckBay {
     if (!t.hot) return;
     for (const ch of DECKS) {
       const d = this.decks[ch];
-      if (this.holds(ch, t) && !d.hotCues.some((h) => h !== null)) { d.hotCues = [...t.hot]; d.onChange(); }
+      if (this.holds(ch, t) && !d.hotCues.some((h) => h !== null)) { d.hotCues = padCues(t.hot); d.hotMeta = padMeta(t.hotMeta, d.hotCues); d.onChange(); }
     }
   }
 
@@ -155,7 +155,7 @@ export class DeckBay {
     this.host.loudness(ch, (t.analysis ?? src.analysis)?.lufs);
     // The cue and hot cues it had last time, as a CDJ remembers them for a track.
     if (src.cue !== undefined && !this.host.inRoom()) { d.cue = src.cue; d.seek(src.cue); }
-    if (src.hot && !this.host.inRoom()) d.hotCues = [...src.hot];
+    if (src.hot && !this.host.inRoom()) { d.hotCues = padCues(src.hot); d.hotMeta = padMeta(src.hotMeta, d.hotCues); }
     audio.grow?.((more) => { if (this.loaded[ch] === t) d.complete(more, false); });
     void audio.full.then((buf) => {
       if (this.loaded[ch] === t) d.complete(buf);
@@ -169,4 +169,13 @@ export class DeckBay {
     }
     this.host.library.changed();
   }
+}
+
+/** A track's hot cues on the deck's sixteen pads (a track saved with eight gets eight more, empty). */
+function padCues(hot: (number | null)[]): (number | null)[] {
+  return Array.from({ length: HOT_CUES }, (_, i) => (typeof hot[i] === "number" ? hot[i] : null));
+}
+/** Their colours and names: as saved, or each pad's own colour. */
+function padMeta(meta: (HotMeta | null)[] | undefined, hot: (number | null)[]): (HotMeta | null)[] {
+  return hot.map((at, i) => (at === null ? null : cleanMeta(meta?.[i] ?? { color: HOT_COLORS[i % 8] }, at) ?? { color: HOT_COLORS[i % 8] }));
 }

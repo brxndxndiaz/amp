@@ -26,8 +26,24 @@ export interface Loop {
 
 const FADE = 0.004;
 /** Hot cues per deck: the eight pads of a DDJ or CDJ. */
-export const HOT_CUES = 8;
+/** Two pages of eight pads. */
+export const HOT_CUES = 16;
 const noCues = () => Array<number | null>(HOT_CUES).fill(null);
+
+/** A hot cue's colour and name, and, for a saved loop, where the loop ends. */
+export interface HotMeta { color?: string; label?: string; end?: number }
+/** Each pad's colour until it's given another (pads 9–16 repeat 1–8). */
+export const HOT_COLORS = ["#F2B544", "#3FC0E0", "#9B7CF2", "#E8483D", "#36C98A", "#F27FB2", "#4D7CFF", "#FF7A3D"];
+const noMeta = () => Array<HotMeta | null>(HOT_CUES).fill(null);
+/** A hot cue's record, cleaned of anything that isn't a colour, a short name or a loop end after its start. */
+export function cleanMeta(m: unknown, at: number | null): HotMeta | null {
+  if (!m || typeof m !== "object" || at === null) return null;
+  const x = m as Record<string, unknown>, out: HotMeta = {};
+  if (typeof x.color === "string" && /^#[0-9a-f]{6}$/i.test(x.color)) out.color = x.color;
+  if (typeof x.label === "string" && x.label.trim()) out.label = x.label.trim().slice(0, 24);
+  if (typeof x.end === "number" && isFinite(x.end) && x.end > at + 0.005) out.end = x.end;
+  return out;
+}
 /** Seconds of track per platter turn: a record at 33 1/3 rpm. */
 export const SECONDS_PER_TURN = 1.8;
 /** CDJs search in frames of 1/75 s, as on a CD. */
@@ -109,6 +125,8 @@ export class Deck {
   private bend = 0;
   cue = 0;
   hotCues: (number | null)[] = noCues();
+  /** Each hot cue's colour, name and (a saved loop) end. */
+  hotMeta: (HotMeta | null)[] = noMeta();
   /** KEY SHIFT: semitones up or down (to 10 cents), whatever the tempo (through the same pitch shifter as MASTER TEMPO). */
   keyShift = 0;
   loop: Loop | null = null;
@@ -170,13 +188,14 @@ export class Deck {
    * playing up to 1% faster or slower for a moment, so they are neither heard
    * as a jump nor left as a flam between the decks.
    */
-  follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; loop: Loop | null; key?: number }): void {
+  follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; hm?: (HotMeta | null)[]; loop: Loop | null; key?: number }): void {
     if (!this.buf) return;
     this.pitch = Math.max(-50, Math.min(50, f.pitch));
     while (Math.abs(this.pitch) > this.tempoRange && this.tempoRange < 50) this.tempoRange = this.tempoRange === 8 ? 16 : 50;
     this.bend = 0;
     this.cue = f.cue;
     this.hotCues = noCues().map((_, i) => (typeof f.hot[i] === "number" ? f.hot[i] : null));
+    this.hotMeta = noMeta().map((_, i) => cleanMeta(f.hm?.[i], this.hotCues[i]));
     if (typeof f.key === "number" && f.key !== this.keyShift) void this.setKeyShift(f.key);
     this.previewing = false;
     this.scratching = false;
@@ -244,6 +263,7 @@ export class Deck {
     this.reverse = false;
     this.censor = null;
     this.hotCues = noCues();
+    this.hotMeta = noMeta();
     this.cue = grid ? grid.first : 0;
     this.anchor(this.cue, 0);
     this.onChange();
@@ -425,12 +445,25 @@ export class Deck {
     this.onChange();
   }
 
+  /**
+   * A hot cue pad: an empty one is set here (with a loop playing, it saves the loop);
+   * a set one jumps to its point, or for a saved loop, plays the loop.
+   */
   hotCue(i: number): void {
-    if (!this.buf) return;
+    if (!this.buf || i < 0 || i >= HOT_CUES) return;
     const at = this.hotCues[i];
     if (at === null) {
-      this.hotCues[i] = this.snap(this.position());
+      const l = this.loop;
+      this.hotCues[i] = l ? l.start : this.snap(this.position());
+      this.hotMeta[i] = { color: HOT_COLORS[i % 8], ...(l ? { end: l.end } : {}) };
     } else {
+      const end = this.hotMeta[i]?.end;
+      if (end && end > at) {
+        this.startSlip();
+        this.loop = { start: at, end, beats: this.grid ? Math.round(((end - at) / this.beatLength) * 1000) / 1000 : 0 };
+        this.lastLoop = this.loop;
+        this.reverse = false;
+      }
       this.run(at, this.playing ? this.velocity : 0);
     }
     this.onChange();
@@ -438,6 +471,14 @@ export class Deck {
 
   clearHotCue(i: number): void {
     this.hotCues[i] = null;
+    this.hotMeta[i] = null;
+    this.onChange();
+  }
+
+  /** A hot cue's colour or name. */
+  editHotCue(i: number, change: { color?: string; label?: string }): void {
+    if (this.hotCues[i] === null) return;
+    this.hotMeta[i] = cleanMeta({ ...this.hotMeta[i], ...change }, this.hotCues[i]);
     this.onChange();
   }
 

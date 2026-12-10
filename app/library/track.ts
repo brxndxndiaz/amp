@@ -53,6 +53,8 @@ export interface Track {
   /** Cue and hot cues it had last time, as a CDJ remembers them. */
   cue?: number;
   hot?: (number | null)[];
+  /** Each hot cue's colour, name and (a saved loop) end. */
+  hotMeta?: (import("../deck/engine").HotMeta | null)[];
   added?: number;
   keepFailed?: boolean;
   /** When its details last changed here (the account keeps the newest). */
