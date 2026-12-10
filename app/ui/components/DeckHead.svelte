@@ -28,6 +28,7 @@
       pitch: `${d.pitch > 0 ? "+" : ""}${d.pitch.toFixed(1)}%`,
       range: d.tempoRange === 50 ? "WIDE" : `±${d.tempoRange}`, wide: d.tempoRange > 8,
       mt: d.masterTempo, air,
+      gain: t && amp.mixer.autoGain[ch] ? `${amp.mixer.autoGain[ch] > 0 ? "+" : "−"}${Math.abs(amp.mixer.autoGain[ch]).toFixed(1)} dB` : "",
       gridOff: !d.grid || !amp.mine(ch),
       remote: !!s && !s.controls(ch),
       who: !s || s.role === "listen" ? "" : s.controls(ch) ? (ch === s.home ? " · YOU" : ` · YOU (DJ ${D} AWAY)`) : " · PARTNER",
@@ -87,7 +88,7 @@
   <div class="headtop"><span class="mono small deckname">DECK {D}<span class="who" data-who>{view.who}</span></span><span class="lamp mono small" class:on={view.air} data-lamp>{view.air ? "● ON AIR" : "○ OFF AIR"}</span></div>
   <div class="trackrow">
     <div class="trackinfo"><div class="title" class:muted={!view.hasTrack && !view.note} class:note={view.note} data-title>{view.title}</div><div class="mono small muted" data-times bind:this={times}>--:--  --:--</div></div>
-    <div class="bpmbox"><div class="bpm" data-bpm>{view.bpm}</div><div class="mono small muted"><span class="fg" data-key style:color={view.keyColor}>{view.key || "--"}</span>  <span data-pitch>{view.pitch}</span>  <button type="button" class="rangebtn" class:wide={view.wide} data-range title="tempo range" use:press={() => controls.cycleRange(ch)}>{view.range}</button> <button type="button" class="mtbtn" class:on={view.mt} data-mt aria-pressed={view.mt} title="master tempo: change tempo without changing the key" use:press={() => controls.toggleMasterTempo(ch)}>MT</button> <button type="button" class="mtbtn gridbtn" class:on={ui.gridOpen[ch]} data-gridedit aria-pressed={ui.gridOpen[ch]} title="fix the beat grid" use:press={() => { ui.gridOpen[ch] = !ui.gridOpen[ch]; }}>GRID</button></div></div>
+    <div class="bpmbox"><div class="bpm" data-bpm>{view.bpm}</div><div class="mono small muted"><span class="fg" data-key style:color={view.keyColor}>{view.key || "--"}</span>  <span data-pitch>{view.pitch}</span>{#if view.gain}  <span data-gain title="automatic gain: every track plays at the same loudness">{view.gain}</span>{/if}  <button type="button" class="rangebtn" class:wide={view.wide} data-range title="tempo range" use:press={() => controls.cycleRange(ch)}>{view.range}</button> <button type="button" class="mtbtn" class:on={view.mt} data-mt aria-pressed={view.mt} title="master tempo: change tempo without changing the key" use:press={() => controls.toggleMasterTempo(ch)}>MT</button> <button type="button" class="mtbtn gridbtn" class:on={ui.gridOpen[ch]} data-gridedit aria-pressed={ui.gridOpen[ch]} title="fix the beat grid" use:press={() => { ui.gridOpen[ch] = !ui.gridOpen[ch]; }}>GRID</button></div></div>
   </div>
   <canvas class="overview" data-overview aria-label="deck {D} whole track; tap to move while paused" bind:this={overview} onpointerdown={overviewDown} onpointermove={(e) => { if (overview?.hasPointerCapture(e.pointerId)) seekAt(e); }}></canvas>
   <div class="gridbar" class:off={view.gridOff} data-gridbar hidden={!ui.gridOpen[ch]}>

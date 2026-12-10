@@ -67,6 +67,7 @@ export class Amp {
       analyse: (t, buf) => void this.analysis.analyse(t, buf),
       mine: (ch) => this.mine(ch),
       changed: () => this.changed(),
+      loudness: (ch, lufs) => { this.mixer?.setLoudness(ch, lufs); this.changed(); },
     });
     this.analysis = new AnalysisQueue({
       ctx,

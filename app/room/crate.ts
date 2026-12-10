@@ -61,7 +61,7 @@ function put(path: string, body: Blob, headers: Record<string, string>, onProgre
 
 function packAnalysis(a: AnalysisResult): string {
   return JSON.stringify({
-    grid: a.grid, key: a.key, block: a.block, sampleRate: a.sampleRate, ms: a.ms,
+    grid: a.grid, key: a.key, block: a.block, sampleRate: a.sampleRate, ms: a.ms, lufs: a.lufs,
     bands: { low: b64u.encode(a.bands.low), mid: b64u.encode(a.bands.mid), high: b64u.encode(a.bands.high) },
   });
 }

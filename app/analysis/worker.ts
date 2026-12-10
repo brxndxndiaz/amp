@@ -10,6 +10,7 @@ import { EssentiaWASM } from "essentia.js/dist/essentia-wasm.es.js";
 import Essentia from "essentia.js/dist/essentia.js-core.es.js";
 
 import { fitGrid, toKeyCode } from "./grid";
+import { loudness } from "./loudness";
 import { ANALYSIS_VERSION, type AnalysisResult } from "./types";
 
 const SR = 44100;
@@ -52,6 +53,7 @@ self.onmessage = (e: MessageEvent<{ pcm: Float32Array }>) => {
     grid,
     key: { name: `${k.key} ${k.scale}`, code: toKeyCode(k.key, k.scale), strength: k.strength },
     bands,
+    lufs: loudness(pcm),
     block: BLOCK,
     sampleRate: SR,
     ms: Math.round(performance.now() - t0),
@@ -108,3 +110,4 @@ function biquad(type: "lowpass" | "highpass", f: number) {
     return y;
   };
 }
+

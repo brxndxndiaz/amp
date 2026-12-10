@@ -10,9 +10,16 @@
  * A phone has one output (the headphones), so `output` is the headphone mix: with
  * nothing cued and MIX in the middle it is simply the master.
  *
- * Effects plug in at insert points (app/fx): one per channel after the EQ and
- * filter (before CUE and the fader, so a DJ hears them in the headphones too), and
- * one on the master after the crossfader. The sampler plays into the master bus.
+ * Every track plays at the same loudness: each channel starts with an automatic gain from the
+ * track's measured loudness (EBU R128, LUFS) to a common target, like ReplayGain. A limiter on the
+ * output keeps peaks under full scale, so nothing clips on a phone's output.
+ *
+ * Effects plug in at insert points (app/fx): per channel, the color and pad effects
+ * after the EQ and filter (before CUE and the fader), and BEAT FX after the channel
+ * fader and the crossfader, as on a DJM, so an echo or reverb rings out when the fader
+ * is pulled; one more on the master after the crossfader. The sampler plays into the
+ * master bus. An effect can also be sent to the headphones alone (its CUE), to hear
+ * it on a track before the room does.
  */
 export interface Insert { input: AudioNode; output: AudioNode }
 export type Ch = "a" | "b";
@@ -45,7 +52,11 @@ export class Mixer {
   xfader = 0;
   /** A channel's knobs moved (color FX follow the filter knob). */
   onChannel: ((ch: Ch, s: ChannelState) => void) | null = null;
-  private nodes: Record<Ch, { low: BiquadFilterNode; mid: BiquadFilterNode; hi: BiquadFilterNode; lp: BiquadFilterNode; hp: BiquadFilterNode; post: GainNode; pfl: GainNode; fader: GainNode; x: GainNode; meter: AnalyserNode }>;
+  /** Each channel's automatic gain, dB (from the track's loudness). */
+  readonly autoGain: Record<Ch, number> = { a: 0, b: 0 };
+  private nodes: Record<Ch, { trim: GainNode; low: BiquadFilterNode; mid: BiquadFilterNode; hi: BiquadFilterNode; lp: BiquadFilterNode; hp: BiquadFilterNode; post: GainNode; pfl: GainNode; fader: GainNode; x: GainNode; meter: AnalyserNode }>;
+  /** The headphone cue bus, for an effect's CUE. */
+  readonly cueIn: GainNode;
   private hp: { cueStereo: GainNode; masterStereo: GainNode; cueSplit: GainNode; masterSplit: GainNode; level: GainNode };
 
   constructor(readonly ctx: AudioContext, inputs: Record<Ch, AudioNode>) {
@@ -53,7 +64,9 @@ export class Mixer {
     this.master = ctx.createGain();
     this.masterIn.connect(this.master);
     const cueBus = ctx.createGain();
+    this.cueIn = cueBus;
     const make = (ch: Ch) => {
+      const trim = ctx.createGain();
       const low = ctx.createBiquadFilter(); low.type = "lowshelf"; low.frequency.value = 200;
       const mid = ctx.createBiquadFilter(); mid.type = "peaking"; mid.frequency.value = 1000; mid.Q.value = 0.7;
       const hi = ctx.createBiquadFilter(); hi.type = "highshelf"; hi.frequency.value = 4000;
@@ -64,13 +77,13 @@ export class Mixer {
       const fader = ctx.createGain();
       const x = ctx.createGain();
       const meter = ctx.createAnalyser(); meter.fftSize = 1024;
-      inputs[ch].connect(low).connect(mid).connect(hi).connect(lp).connect(hp);
+      inputs[ch].connect(trim).connect(low).connect(mid).connect(hi).connect(lp).connect(hp);
       hp.connect(post); // until effects are plugged in
       post.connect(pfl).connect(cueBus); // CUE: after EQ, filter and effects, before the fader
       post.connect(fader);
       fader.connect(meter);
       fader.connect(x).connect(this.masterIn);
-      return { low, mid, hi, lp, hp, post, pfl, fader, x, meter };
+      return { trim, low, mid, hi, lp, hp, post, pfl, fader, x, meter };
     };
     this.nodes = { a: make("a"), b: make("b") };
 
@@ -85,9 +98,13 @@ export class Mixer {
     cueBus.connect(cueSplit).connect(merger, 0, 0);
     this.master.connect(masterSplit).connect(merger, 0, 1);
     merger.connect(level);
+    // A limiter: fast, hard, just under full scale.
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -3;
-    limiter.ratio.value = 12;
+    limiter.threshold.value = -1;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.001;
+    limiter.release.value = 0.12;
     level.connect(limiter);
     this.output = limiter;
     this.hp = { cueStereo, masterStereo, cueSplit, masterSplit, level };
@@ -105,10 +122,29 @@ export class Mixer {
     wire(n.hp, chain, n.post);
   }
 
+  /** Plug effects in on a channel after its fader and the crossfader (BEAT FX: tails ring out). */
+  insertPost(ch: Ch, chain: Insert[]): void {
+    const n = this.nodes[ch];
+    n.x.disconnect();
+    wire(n.x, chain, this.masterIn);
+  }
+
+  /** A channel's sound before its fader (after its EQ, filter and channel effects): what CUE hears. */
+  preFader(ch: Ch): AudioNode {
+    return this.nodes[ch].post;
+  }
+
   /** Plug effects in on the master, after the crossfader and the sampler. */
   insertMaster(chain: Insert[]): void {
     this.masterIn.disconnect();
     wire(this.masterIn, chain, this.master);
+  }
+
+  /** The track on this channel measured `lufs` (unknown: no change): play it at TARGET_LUFS. */
+  setLoudness(ch: Ch, lufs: number | null | undefined): void {
+    const db = typeof lufs === "number" && isFinite(lufs) && lufs > -60 ? clamp(TARGET_LUFS - lufs, -12, 6) : 0;
+    this.autoGain[ch] = Math.round(db * 10) / 10;
+    this.nodes[ch].trim.gain.setTargetAtTime(Math.pow(10, db / 20), this.ctx.currentTime, 0.05);
   }
 
   set(ch: Ch, key: keyof ChannelState, value: number): void {
@@ -199,6 +235,9 @@ export class Mixer {
     h.level.gain.setTargetAtTime(Math.pow((p.level + 1) / 2, 2) * 1.25, t, 0.01);
   }
 }
+
+/** The loudness every track is played at: club masters sit around -8 to -10 LUFS. */
+export const TARGET_LUFS = -9;
 
 function wire(from: AudioNode, chain: Insert[], to: AudioNode): void {
   let at = from;

@@ -563,6 +563,7 @@ main[data-one="1"] .padmenu button,main[data-layout=landscape] .padmenu button{h
 .fxpanel .knobwrap{display:flex;flex-direction:column;align-items:center;gap:2px}
 .fxon{width:48px;height:32px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--muted);font-size:12px;font-weight:700}
 .fxon.on{background:#E8483D;border-color:#E8483D;color:#fff}
+.fxcue.on{background:#F2A33A;border-color:#F2A33A;color:#141210}
 .fxmenu{position:absolute;left:6px;right:6px;bottom:calc(100% + 6px);z-index:8;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:8px;background:#15151A;border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 24px #0008}
 .fxmenu button{height:34px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);font-size:11px;font-weight:700}
 .fxmenu button.on{background:var(--fg);color:var(--ink);border-color:var(--fg)}

@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * BEAT FX, as on a DJM: the effect (SELECT), its beat fraction (BEAT ◀ ▶), which
-   * channel it's on (CH SELECT: A, B or the master), LEVEL/DEPTH and ON. The beat
+   * channel it's on (CH SELECT: A, B or the master), LEVEL/DEPTH, CUE (in your headphones first) and ON. The beat
    * it follows is shown beside it. And the sampler's volume.
    */
   import { useAmp } from "../../core/amp.svelte";
@@ -19,7 +19,7 @@
     void fx.v; void ui.v;
     const b = fx.beat;
     const bpm = fx.bpm();
-    return { name: EFFECTS.find((e) => e.type === b.type)!.name, type: b.type, beats: beatsLabel(b.beats), on: b.on, target: fx.beatTarget, bpm: bpm ? bpm.toFixed(1) : "---.-" };
+    return { name: EFFECTS.find((e) => e.type === b.type)!.name, type: b.type, beats: beatsLabel(b.beats), on: b.on, cue: b.cue, target: fx.beatTarget, bpm: bpm ? bpm.toFixed(1) : "---.-" };
   });
 </script>
 
@@ -45,6 +45,7 @@
       {/each}
     </div>
     <div class="knobwrap"><Knob get={() => fx.beat.level * 2 - 1} set={(v) => controls.fxLevel((v + 1) / 2)} color="#EDEDEA" snap={false} fromMin label="beat fx level and depth" data={{ fx: "level" }} /><span class="mono tiny muted">LEVEL</span></div>
+    <button type="button" class="fxon fxcue mono" class:on={view.cue} aria-pressed={view.cue} data-fxcue title="hear the effect in your headphones first (with ON off, the room doesn't hear it)" use:press={() => controls.fxCue()}>CUE</button>
     <button type="button" class="fxon mono" class:on={view.on} aria-pressed={view.on} data-fxon use:press={() => controls.fxOn()}>ON</button>
     <div class="knobwrap"><Knob get={() => fx.sampler.volume * 2 - 1} set={(v) => controls.samplerVolume((v + 1) / 2)} color="#EDEDEA" snap={false} fromMin label="sampler volume" data={{ fx: "sampler" }} /><span class="mono tiny muted">SMPL</span></div>
   </div>

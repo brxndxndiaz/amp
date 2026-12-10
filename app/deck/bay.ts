@@ -26,6 +26,8 @@ export interface BayHost {
   analyse(t: Track, buf: AudioBuffer): void;
   mine(ch: Ch): boolean;
   changed(): void;
+  /** The track on a deck has (or now has) a measured loudness. */
+  loudness(ch: Ch, lufs: number | undefined): void;
 }
 
 export class DeckBay {
@@ -61,6 +63,7 @@ export class DeckBay {
     for (const ch of DECKS) {
       if (!this.holds(ch, t)) continue;
       this.decks[ch].setGrid(t.analysis?.grid ?? null);
+      this.host.loudness(ch, t.analysis?.lufs ?? this.sourceOf(t).analysis?.lufs);
       this.overviews[ch] = null;
     }
     if (t.twin && !t.twin.analysis) t.twin.analysis = t.analysis;
@@ -149,6 +152,7 @@ export class DeckBay {
     this.loaded[ch] = t;
     this.overviews[ch] = null;
     d.load(audio.first, (t.analysis ?? src.analysis)?.grid ?? null, Math.max(audio.first.duration, audio.duration ?? 0, durationOf(src)));
+    this.host.loudness(ch, (t.analysis ?? src.analysis)?.lufs);
     // The cue and hot cues it had last time, as a CDJ remembers them for a track.
     if (src.cue !== undefined && !this.host.inRoom()) { d.cue = src.cue; d.seek(src.cue); }
     if (src.hot && !this.host.inRoom()) d.hotCues = [...src.hot];

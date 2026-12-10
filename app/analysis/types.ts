@@ -12,7 +12,7 @@ export interface FittedGrid extends Grid {
 }
 
 /** Bumped when analysis changes, so tracks analysed before are analysed again. */
-export const ANALYSIS_VERSION = 5;
+export const ANALYSIS_VERSION = 6;
 
 export interface AnalysisResult {
   /** ANALYSIS_VERSION when this was made (none: version 1). */
@@ -20,6 +20,8 @@ export interface AnalysisResult {
   grid: FittedGrid | null;
   key: { name: string; code: string; strength: number };
   bands: { low: Uint8Array; mid: Uint8Array; high: Uint8Array };
+  /** Integrated loudness (EBU R128), LUFS: amp plays every track at the same loudness from it. */
+  lufs?: number;
   /** Samples per band value. */
   block: number;
   sampleRate: number;

@@ -8,6 +8,10 @@
  *
  * When an effect is switched off or replaced, its send closes but its wet stays
  * open for a few seconds, so echoes and reverb ring out as they do on a mixer.
+ *
+ * CUE, as on a DJM's BEAT FX: the effect plays in the headphones. With ON off it runs
+ * on the track before the channel fader and only the headphones hear it, so a DJ can
+ * try it on the next track; switch ON and the room hears it.
  */
 import { createEffect, info, mixFor, type Effect, type FxType } from "./effects";
 
@@ -16,6 +20,9 @@ export class FxSlot {
   readonly input: GainNode;
   readonly output: GainNode;
   readonly dry: GainNode;
+  /** For the effect's CUE: the same sound before the channel fader, and the headphone cue bus. */
+  pre: AudioNode | null = null;
+  cue: AudioNode | null = null;
 
   constructor(readonly ctx: BaseAudioContext) {
     this.input = ctx.createGain();
@@ -35,7 +42,7 @@ const FREE = (ctx: BaseAudioContext) => ({ beatSec: 0.5, nextBeat: ctx.currentTi
 const TAIL_SECONDS = 8;
 const TC = 0.008;
 
-interface Running { effect: Effect; send: GainNode; wet: GainNode; type: FxType; slot: FxSlot }
+interface Running { effect: Effect; send: GainNode; wet: GainNode; pre: GainNode | null; cueWet: GainNode | null; cueDry: GainNode | null; type: FxType; slot: FxSlot }
 
 export class FxUnit {
   type: FxType;
@@ -43,6 +50,8 @@ export class FxUnit {
   /** LEVEL/DEPTH, 0..1. */
   level = 0.5;
   on = false;
+  /** In the headphones (BEAT FX CUE). */
+  cue = false;
   private run: Running | null = null;
   private slot: FxSlot | null = null;
   private lastBeat = 0;
@@ -59,11 +68,10 @@ export class FxUnit {
   /** Play through this slot (the effect moves; a tail on the old one is cut). */
   mount(slot: FxSlot | null): void {
     if (slot === this.slot) return;
-    const was = this.on;
     if (this.run) this.retire(true);
     if (this.slot) ramp(this.slot.dry.gain, 1, this.ctx.currentTime);
     this.slot = slot;
-    if (was && slot) this.start();
+    if ((this.on || this.cue) && slot) this.start();
   }
 
   select(type: FxType): void {
@@ -71,7 +79,7 @@ export class FxUnit {
     this.type = type;
     const choices = info(type).beats;
     if (!choices.includes(this.beats)) this.beats = info(type).start;
-    if (this.on) { this.retire(false); this.start(); }
+    if (this.run) { this.retire(false); this.start(); }
   }
 
   /** BEAT ◀ ▶: the next shorter or longer beat fraction this effect has. */
@@ -88,14 +96,27 @@ export class FxUnit {
 
   setLevel(v: number): void {
     this.level = Math.max(0, Math.min(1, v));
-    if (this.on) this.applyMix(this.ctx.currentTime);
+    if (this.run) this.applyMix(this.ctx.currentTime);
   }
 
   setOn(on: boolean): void {
     if (on === this.on) return;
     this.on = on;
-    if (on) this.start();
-    else this.retire(false);
+    this.update();
+  }
+
+  /** CUE: hear the effect in the headphones. */
+  setCue(cue: boolean): void {
+    if (cue === this.cue) return;
+    this.cue = cue;
+    this.update();
+  }
+
+  private update(): void {
+    const want = this.on || this.cue;
+    if (want && !this.run) this.start();
+    else if (!want && this.run) this.retire(false);
+    else if (this.run) this.applyMix(this.ctx.currentTime);
   }
 
   /** Every frame: follow the tempo (an effect stays on the beat as the deck speeds up or slows down). */
@@ -107,18 +128,22 @@ export class FxUnit {
     const slot = this.slot;
     if (!slot) return;
     const effect = createEffect(this.ctx, this.type);
-    const send = this.ctx.createGain(), wet = this.ctx.createGain();
-    send.gain.value = 0;
-    wet.gain.value = 0;
+    const g = () => { const n = this.ctx.createGain(); n.gain.value = 0; return n; };
+    const send = g(), wet = g();
     slot.input.connect(send).connect(effect.input);
     effect.output.connect(wet).connect(slot.output);
-    this.run = { effect, send, wet, type: this.type, slot };
+    // CUE: the pre-fader sound feeds the effect while it's only in the headphones; its wet (and,
+    // previewing, the dry it would replace) goes to the cue bus
+    const pre = slot.pre && slot.cue ? g() : null, cueWet = slot.cue ? g() : null, cueDry = slot.pre && slot.cue ? g() : null;
+    if (pre && slot.pre) slot.pre.connect(pre).connect(effect.input);
+    if (cueWet && slot.cue) effect.output.connect(cueWet).connect(slot.cue);
+    if (cueDry && slot.pre && slot.cue) slot.pre.connect(cueDry).connect(slot.cue);
+    this.run = { effect, send, wet, pre, cueWet, cueDry, type: this.type, slot };
     const c = this.clock() ?? FREE(this.ctx);
     this.lastBeat = c.beatSec;
     effect.retime(c.beatSec, this.beats, c.nextBeat, true);
     const at = this.ctx.currentTime + 0.005;
     effect.engage(at);
-    ramp(send.gain, 1, at);
     this.applyMix(at);
   }
 
@@ -129,12 +154,13 @@ export class FxUnit {
     this.run = null;
     const now = this.ctx.currentTime;
     ramp(r.send.gain, 0, now);
+    if (r.pre) ramp(r.pre.gain, 0, now);
+    if (r.cueDry) ramp(r.cueDry.gain, 0, now);
     ramp(r.slot.dry.gain, 1, now);
     const tail = !cut && info(r.type).kind === "send";
-    if (!tail) ramp(r.wet.gain, 0, now);
+    if (!tail) { ramp(r.wet.gain, 0, now); if (r.cueWet) ramp(r.cueWet.gain, 0, now); }
     setTimeout(() => {
-      r.send.disconnect();
-      r.wet.disconnect();
+      for (const n of [r.send, r.wet, r.pre, r.cueWet, r.cueDry]) n?.disconnect();
       r.effect.dispose();
     }, tail ? TAIL_SECONDS * 1000 : 100);
   }
@@ -142,9 +168,15 @@ export class FxUnit {
   private applyMix(at: number): void {
     const r = this.run;
     if (!r) return;
-    const m = mixFor(r.type, this.level);
-    ramp(r.slot.dry.gain, m.dry, at);
-    ramp(r.wet.gain, m.wet, at);
+    const m = mixFor(r.type, this.level), on = this.on, cue = this.cue;
+    // the room: the effect only when ON
+    ramp(r.send.gain, on ? 1 : 0, at);
+    ramp(r.slot.dry.gain, on ? m.dry : 1, at);
+    ramp(r.wet.gain, on ? m.wet : 0, at);
+    // the headphones: the effect when CUE is on; fed before the fader while the room doesn't hear it
+    if (r.pre) ramp(r.pre.gain, cue && !on ? 1 : 0, at);
+    if (r.cueWet) ramp(r.cueWet.gain, cue ? m.wet : 0, at);
+    if (r.cueDry) ramp(r.cueDry.gain, cue && !on ? m.dry : 0, at);
   }
 
   private retime(force: boolean): void {

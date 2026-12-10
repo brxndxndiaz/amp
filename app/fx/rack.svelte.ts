@@ -1,8 +1,12 @@
 /**
  * Every effect in amp, plugged into the mixer:
  *
- *   channel: EQ → filter → Smart CFX → PAD FX → BEAT FX (when it's on this channel) → CUE, fader
+ *   channel: EQ → filter → Smart CFX → PAD FX → CUE, fader → crossfader → BEAT FX (when it's on this channel)
  *   master:  crossfader + sampler → BEAT FX (when it's on the master) → out
+ *
+ * BEAT FX comes after the fader and crossfader, so pulling either lets an echo or
+ * reverb ring out. Its CUE plays it in the headphones (fed before the fader while
+ * it's not ON), so a DJ can try it on the next track.
  *
  * BEAT FX follows the beat of the deck it's on; on the master, the deck that's
  * loudest on air. Its state, each channel's CFX, held PAD FX and the sampler's
@@ -64,11 +68,16 @@ export class FxRack {
     this.sampler.onEnd = () => this.changed();
     for (const ch of CHS) {
       this.pad[ch].mount(this.padSlots[ch]);
-      mixer.insert(ch, [this.cfx[ch], this.padSlots[ch], this.slots[ch]]);
+      mixer.insert(ch, [this.cfx[ch], this.padSlots[ch]]);
+      mixer.insertPost(ch, [this.slots[ch]]);
+      this.slots[ch].pre = mixer.preFader(ch);
+      this.slots[ch].cue = mixer.cueIn;
       this.cfx[ch].setKnob(mixer.state[ch].filter);
     }
     this.sampler.output.connect(mixer.masterIn);
     mixer.insertMaster([this.slots.master]);
+    this.slots.master.pre = this.slots.master.input;
+    this.slots.master.cue = mixer.cueIn;
     this.beat.mount(this.slots.master);
     mixer.onChannel = (ch, s) => this.cfx[ch].setKnob(s.filter);
   }
@@ -118,6 +127,8 @@ export class FxRack {
   setBeats(b: number): void { this.beat.setBeats(b); this.changed(); }
   setLevel(v: number): void { this.beat.setLevel(v); this.changed(); }
   setOn(on: boolean): void { this.beat.setOn(on); this.changed(); }
+  /** BEAT FX CUE: the effect in your headphones (yours only: not shared in a room). */
+  setCue(cue: boolean): void { this.beat.setCue(cue); this.changed(); }
 
   /** CH SELECT: deck A's channel, deck B's, or the master. */
   setTarget(t: FxTarget): void {

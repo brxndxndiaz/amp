@@ -246,6 +246,8 @@ export class Controls implements MidiHost {
   fxLevel(v: number): void { this.fxDo(() => this.amp.fx.setLevel(v)); }
   fxOn(on: boolean = !this.amp.fx.beat.on): void { this.fxDo(() => this.amp.fx.setOn(on)); }
   fxTarget(t: FxTarget): void { this.fxDo(() => this.amp.fx.setTarget(t)); }
+  /** BEAT FX CUE: the effect in your own headphones (not shared: the room hears it only with ON). */
+  fxCue(cue: boolean = !this.amp.fx.beat.cue): void { if (!this.amp.mixerOpen) return; this.amp.fx.setCue(cue); this.amp.changed(); }
 
   // ---------- Smart CFX ----------
 
