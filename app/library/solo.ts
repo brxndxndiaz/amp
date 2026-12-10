@@ -51,6 +51,7 @@ export class Solo {
       if (!t || !d.buf) continue;
       const src = this.bay.sourceOf(t);
       state.decks[ch] = { id: src.id, pos: d.position(), pitch: d.pitch, cue: d.cue, hot: [...d.hotCues], hm: d.hotMeta.map((m) => (m ? { ...m } : null)), loop: d.loop ? { ...d.loop } : null, key: d.keyShift };
+      if (d.marksSet && JSON.stringify(src.marks ?? null) !== JSON.stringify(d.marks)) { src.marks = { ...d.marks }; this.library.remember(src); }
       if (src.cue !== d.cue || JSON.stringify(src.hot) !== JSON.stringify(d.hotCues) || JSON.stringify(src.hotMeta ?? null) !== JSON.stringify(d.hotMeta)) { src.cue = d.cue; src.hot = [...d.hotCues]; src.hotMeta = d.hotMeta.map((m) => (m ? { ...m } : null)); this.library.remember(src); }
     }
     try { localStorage.setItem(LOCAL, JSON.stringify(state)); } catch { /* storage off: IndexedDB only */ }

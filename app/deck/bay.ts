@@ -3,6 +3,7 @@
  * (from this device, or streamed from the room), and passing a track's grid and
  * cues to the deck that holds it.
  */
+import { cleanMarks, guessMarks } from "../analysis/marks";
 import { Deck, HOT_CUES, HOT_COLORS, cleanMeta, type HotMeta } from "./engine";
 import { Jog } from "./jog";
 import { decodeFast, streamDecode, whole, type DeckAudio } from "./audio";
@@ -63,6 +64,8 @@ export class DeckBay {
     for (const ch of DECKS) {
       if (!this.holds(ch, t)) continue;
       this.decks[ch].setGrid(t.analysis?.grid ?? null);
+      const an = t.analysis ?? this.sourceOf(t).analysis;
+      if (an) this.decks[ch].guessedMarks(guessMarks(an));
       this.host.loudness(ch, t.analysis?.lufs ?? this.sourceOf(t).analysis?.lufs);
       this.overviews[ch] = null;
     }
@@ -156,6 +159,10 @@ export class DeckBay {
     // The cue and hot cues it had last time, as a CDJ remembers them for a track.
     if (src.cue !== undefined && !this.host.inRoom()) { d.cue = src.cue; d.seek(src.cue); }
     if (src.hot && !this.host.inRoom()) { d.hotCues = padCues(src.hot); d.hotMeta = padMeta(src.hotMeta, d.hotCues); }
+    // INTRO/OUTRO: as set by hand last time, else guessed from the analysis.
+    const an = t.analysis ?? src.analysis;
+    if (src.marks && !this.host.inRoom()) { d.marks = cleanMarks(src.marks, d.duration); d.marksSet = true; }
+    else if (an) d.guessedMarks(guessMarks(an));
     audio.grow?.((more) => { if (this.loaded[ch] === t) d.complete(more, false); });
     void audio.full.then((buf) => {
       if (this.loaded[ch] === t) d.complete(buf);

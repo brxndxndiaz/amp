@@ -55,6 +55,8 @@ export interface Track {
   hot?: (number | null)[];
   /** Each hot cue's colour, name and (a saved loop) end. */
   hotMeta?: (import("../deck/engine").HotMeta | null)[];
+  /** INTRO/OUTRO set by hand (else guessed from the analysis on load). */
+  marks?: import("../analysis/marks").Marks;
   /** Your rating (0–5 stars) and colour. */
   rating?: number;
   color?: string;

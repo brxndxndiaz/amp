@@ -35,7 +35,7 @@ export class AccountSync {
   private doc(): LibraryDoc {
     const tracks = this.library.tracks.filter((t) => t.key && !isCrate(t)).map((t) => ({
       id: t.id, key: t.key!, name: t.name, source: t.source, path: t.path, size: t.size, title: t.title, artist: t.artist, album: t.album,
-      cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, cue: t.cue, hot: t.hot, hotMeta: t.hotMeta, rating: t.rating, color: t.color, added: t.added ?? 0, updated: t.updated ?? 0,
+      cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, cue: t.cue, hot: t.hot, hotMeta: t.hotMeta, marks: t.marks, rating: t.rating, color: t.color, added: t.added ?? 0, updated: t.updated ?? 0,
     }));
     return { rev: Date.now(), tracks, removed: this.library.removed, collection: $state.snapshot(this.collection.doc()) };
   }
@@ -62,7 +62,7 @@ export class AccountSync {
       const here = lib.tracks.find((t) => t.key === r.key);
       if (here) {
         if ((r.updated ?? 0) > (here.updated ?? 0)) {
-          here.cue = r.cue; here.hot = r.hot; here.hotMeta = r.hotMeta; here.rating = r.rating; here.color = r.color;
+          here.cue = r.cue; here.hot = r.hot; here.hotMeta = r.hotMeta; here.rating = r.rating; here.color = r.color; here.marks = r.marks;
           here.title ??= r.title; here.artist ??= r.artist; here.cover ??= r.cover;
           here.updated = r.updated;
           void saveTrack({ ...r, kept: here.kept });

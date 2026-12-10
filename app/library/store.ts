@@ -98,6 +98,7 @@ export interface SavedTrack {
   cue?: number;
   hot?: (number | null)[];
   hotMeta?: (import("../deck/engine").HotMeta | null)[];
+  marks?: import("../analysis/marks").Marks;
   /** Your rating (0–5 stars) and colour (app/library/query.ts TRACK_COLORS). */
   rating?: number;
   color?: string;

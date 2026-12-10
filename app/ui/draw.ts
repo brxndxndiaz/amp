@@ -11,6 +11,9 @@ export const COLORS = {
   low: "#A8431A", mid: "#FF7A3D", high: "#FFE1CF", line: "#2E2E36", a: "#FF7A3D",
 };
 
+/** INTRO / OUTRO markers (app/analysis/marks.ts). */
+const MARK_COLOR = "#7CC8FF";
+
 export function fitCanvas(c: HTMLCanvasElement): { w: number; h: number; dpr: number; g: CanvasRenderingContext2D } {
   const dpr = Math.min(3, window.devicePixelRatio || 1);
   const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
@@ -132,6 +135,21 @@ function drawLane(g: CanvasRenderingContext2D, lane: Lane, x0: number, y0: numbe
     g.beginPath(); g.moveTo(x - 5 * dpr, y0 + h); g.lineTo(x + 5 * dpr, y0 + h); g.lineTo(x, y0 + h - 7 * dpr); g.fill();
     if (text) label(g, text, x + 6 * dpr, y0 + h - 3 * dpr, dpr, color, "left");
   };
+  // INTRO and OUTRO: a band along the foot of the lane between their start and end, with a line at each end.
+  const mark = (a: number | null, b: number | null, text: string) => {
+    if (a === null && b === null) return;
+    const xa = a !== null ? mid + (a - pos) / secPerPx : -1e6, xb = b !== null ? mid + (b - pos) / secPerPx : 1e6;
+    if (xb < 0 || xa > w) return;
+    const l = Math.max(0, xa), r = Math.min(w, xb);
+    g.fillStyle = "rgba(124,200,255,0.08)";
+    g.fillRect(l, y0, r - l, h);
+    g.fillStyle = MARK_COLOR;
+    g.fillRect(l, y0 + h - 3 * dpr, r - l, 3 * dpr);
+    for (const x of [xa, xb]) if (x >= 0 && x <= w) line(g, x, y0, x, y0 + h, MARK_COLOR, 1 * dpr);
+    if (xa >= -40 * dpr && xa < w - 40 * dpr) label(g, text, Math.max(xa, 0) + 4 * dpr, y0 + (top ? 26 : 12) * dpr, dpr, MARK_COLOR, "left");
+  };
+  mark(deck.marks.introStart, deck.marks.introEnd, "INTRO");
+  mark(deck.marks.outroStart, deck.marks.outroEnd, "OUTRO");
   marker(deck.cue, palette.accent);
   deck.hotCues.forEach((t, i) => t !== null && marker(t, deck.hotMeta[i]?.color ?? "#F2B544", deck.hotMeta[i]?.label?.slice(0, 10) || "ABCDEFGHIJKLMNOP"[i]));
   // The lane's name, on a dark tag so it reads over the waveform.
@@ -179,6 +197,13 @@ export function drawOverview(c: HTMLCanvasElement, deck: Deck, img: { dim: HTMLC
   if (deck.loop) {
     g.fillStyle = "rgba(237,237,234,0.25)";
     g.fillRect(px(deck.loop.start), 0, Math.max(2, px(deck.loop.end) - px(deck.loop.start)), h);
+  }
+  // INTRO and OUTRO along the foot of the strip.
+  for (const [x, y] of [[deck.marks.introStart, deck.marks.introEnd], [deck.marks.outroStart, deck.marks.outroEnd]] as const) {
+    if (x === null && y === null) continue;
+    const l = px(x ?? 0), r = px(y ?? deck.duration);
+    g.fillStyle = MARK_COLOR;
+    g.fillRect(l, h - 3 * dpr, Math.max(2, r - l), 3 * dpr);
   }
   const cx = px(deck.cue);
   g.fillStyle = accent;

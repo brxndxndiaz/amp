@@ -13,7 +13,8 @@ import type { ChannelState, Ch } from "../mix/mixer";
 import type { Track } from "../library/track";
 import type { Amp } from "./amp.svelte";
 import { keyMatch, shiftKey } from "../library/track";
-import { JUMPS, JUMP_SCALES, KEYBOARD, KEY_SHIFTS, LOOP_BEATS, PAD_FX, type PadMode } from "../deck/pads";
+import { JUMPS, JUMP_SCALES, KEYBOARD, KEY_SHIFTS, LOOP_BEATS, MARK_PADS, PAD_FX, type PadMode } from "../deck/pads";
+import { guessMarks } from "../analysis/marks";
 import { serverNow } from "../sync/clock";
 import type { FxType } from "../fx/effects";
 import type { CfxType } from "../fx/cfx";
@@ -184,6 +185,14 @@ export class Controls implements MidiHost {
         break;
       }
       case "keyshift": void d.setKeyShift(KEY_SHIFTS[i]); break;
+      case "marks": {
+        if (i < MARK_PADS.length) { if (shift) d.clearMark(MARK_PADS[i]); else d.markPad(MARK_PADS[i]); }
+        else if (i === MARK_PADS.length) {
+          const t = this.amp.bay.loaded[ch], a = t && (t.analysis ?? this.amp.bay.sourceOf(t).analysis);
+          if (a) d.guessedMarks(guessMarks(a), true);
+        }
+        break;
+      }
       case "keyboard": {
         // Hot cue A (or the cue) at this note: from there, playing.
         void d.setKeyShift(KEYBOARD[i] > 6 ? KEYBOARD[i] - 12 : KEYBOARD[i]);
@@ -441,6 +450,7 @@ export class Controls implements MidiHost {
       case "padfx1": case "padfx2": { const h = this.amp.fx.held[ch]; return !!h && h.mode === m && h.i === i; }
       case "sampler": return !!this.amp.fx.sampler.slots[i]?.buffer;
       case "keyshift": return !!d.buf && d.keyShift === KEY_SHIFTS[i];
+      case "marks": return i < MARK_PADS.length && d.marks[MARK_PADS[i]] !== null;
       case "keyboard": return !!d.buf;
     }
   }

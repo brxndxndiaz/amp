@@ -193,7 +193,7 @@ export class Library {
     if (!t.key || isCrate(t)) return;
     const rec: SavedTrack = {
       id: t.id, key: t.key, name: t.name, source: t.source, path: t.path, size: t.size, title: t.title, artist: t.artist, album: t.album,
-      cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, hotMeta: t.hotMeta, rating: t.rating, color: t.color, tagsV: t.tagsV, added: t.added ?? Date.now(),
+      cover: t.cover, tagBpm: t.tagBpm, tagKey: t.tagKey, tagDur: t.tagDur, ref: t.ref, kept: t.kept, cue: t.cue, hot: t.hot, hotMeta: t.hotMeta, marks: t.marks, rating: t.rating, color: t.color, tagsV: t.tagsV, added: t.added ?? Date.now(),
     };
     void saveTrack(rec);
     t.updated = Date.now();

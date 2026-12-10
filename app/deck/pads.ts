@@ -11,10 +11,13 @@
  * - SAMPLER: the sampler's eight sounds (shared by both decks); SHIFT stops one.
  * - KEY SHIFT: the key up or down a few semitones, the tempo as it is.
  * - KEYBOARD: hot cue A (or the cue) played at the notes of a scale.
+ * - INTRO/OUTRO (not on a DDJ; Mixxx's): INTRO START, INTRO END, OUTRO START,
+ *   OUTRO END. Not set: sets it; set: jumps there. SHIFT clears. AUTO guesses
+ *   them again from the track.
  */
 import { beatsLabel as fraction, type FxType } from "../fx/effects";
 
-export type PadMode = "hot" | "loop" | "jump" | "padfx1" | "padfx2" | "sampler" | "keyshift" | "keyboard";
+export type PadMode = "hot" | "loop" | "jump" | "padfx1" | "padfx2" | "sampler" | "keyshift" | "keyboard" | "marks";
 
 /** In the order a DDJ-FLX4 prints them: the four mode buttons, then their SHIFT layer. */
 export const PAD_MODES: { mode: PadMode; name: string; short: string }[] = [
@@ -26,7 +29,11 @@ export const PAD_MODES: { mode: PadMode; name: string; short: string }[] = [
   { mode: "padfx2", name: "PAD FX 2", short: "FX2" },
   { mode: "loop", name: "BEAT LOOP", short: "LOOP" },
   { mode: "keyshift", name: "KEY SHIFT", short: "KEY" },
+  // Not on a DDJ: Mixxx's intro and outro markers.
+  { mode: "marks", name: "INTRO/OUTRO", short: "MARK" },
 ];
+/** INTRO/OUTRO, pads 1–4 (pad 5: guess them again from the track). */
+export const MARK_PADS = ["introStart", "introEnd", "outroStart", "outroEnd"] as const;
 
 export const PADS = 8;
 export const HOT_LETTERS = "ABCDEFGH";
@@ -64,6 +71,7 @@ export function padLabel(mode: PadMode, i: number, jumpScale = 1): string {
     case "padfx1": case "padfx2": { const p = PAD_FX[mode][i]; return `${p.type === "pingpong" ? "P.PONG" : p.type.toUpperCase()} ${fraction(p.beats)}`; }
     case "sampler": return String(i + 1);
     case "keyshift": return KEY_SHIFTS[i] > 0 ? `+${KEY_SHIFTS[i]}` : KEY_SHIFTS[i] < 0 ? String(KEY_SHIFTS[i]) : "0";
+    case "marks": return ["INTRO ▸", "INTRO ◂", "OUTRO ▸", "OUTRO ◂", "AUTO", "", "", ""][i];
     case "keyboard": return ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B", "C"][KEYBOARD[i]] + (KEYBOARD[i] === 12 ? "'" : "");
   }
 }

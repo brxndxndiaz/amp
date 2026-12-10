@@ -9,6 +9,7 @@
  * time `anchorAt`, moving at `speed` seconds of track per second (negative
  * when going backwards, 0 when held still).
  */
+import { cleanMarks, noMarks, type Marks } from "../analysis/marks";
 
 export interface Grid {
   bpm: number;
@@ -127,6 +128,9 @@ export class Deck {
   hotCues: (number | null)[] = noCues();
   /** Each hot cue's colour, name and (a saved loop) end. */
   hotMeta: (HotMeta | null)[] = noMeta();
+  /** INTRO START / END, OUTRO START / END (app/analysis/marks.ts): guessed, or set by hand (`marksSet`). */
+  marks: Marks = noMarks();
+  marksSet = false;
   /** KEY SHIFT: semitones up or down (to 10 cents), whatever the tempo (through the same pitch shifter as MASTER TEMPO). */
   keyShift = 0;
   loop: Loop | null = null;
@@ -188,7 +192,7 @@ export class Deck {
    * playing up to 1% faster or slower for a moment, so they are neither heard
    * as a jump nor left as a flam between the decks.
    */
-  follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; hm?: (HotMeta | null)[]; loop: Loop | null; key?: number }): void {
+  follow(f: { pos: number; speed: number; playing: boolean; pitch: number; cue: number; hot: (number | null)[]; hm?: (HotMeta | null)[]; mk?: Marks; loop: Loop | null; key?: number }): void {
     if (!this.buf) return;
     this.pitch = Math.max(-50, Math.min(50, f.pitch));
     while (Math.abs(this.pitch) > this.tempoRange && this.tempoRange < 50) this.tempoRange = this.tempoRange === 8 ? 16 : 50;
@@ -196,6 +200,7 @@ export class Deck {
     this.cue = f.cue;
     this.hotCues = noCues().map((_, i) => (typeof f.hot[i] === "number" ? f.hot[i] : null));
     this.hotMeta = noMeta().map((_, i) => cleanMeta(f.hm?.[i], this.hotCues[i]));
+    if (f.mk) { this.marks = cleanMarks(f.mk, this.duration); this.marksSet = true; }
     if (typeof f.key === "number" && f.key !== this.keyShift) void this.setKeyShift(f.key);
     this.previewing = false;
     this.scratching = false;
@@ -264,6 +269,8 @@ export class Deck {
     this.censor = null;
     this.hotCues = noCues();
     this.hotMeta = noMeta();
+    this.marks = noMarks();
+    this.marksSet = false;
     this.cue = grid ? grid.first : 0;
     this.anchor(this.cue, 0);
     this.onChange();
@@ -472,6 +479,32 @@ export class Deck {
   clearHotCue(i: number): void {
     this.hotCues[i] = null;
     this.hotMeta[i] = null;
+    this.onChange();
+  }
+
+  /**
+   * An INTRO/OUTRO pad, as Mixxx has them: not set, it's set here (on the beat with
+   * QUANTIZE); set, the deck jumps there.
+   */
+  markPad(k: keyof Marks): void {
+    if (!this.buf) return;
+    const at = this.marks[k];
+    if (at === null) { this.marks = { ...this.marks, [k]: this.snap(this.position()) }; this.marksSet = true; }
+    else this.run(at, this.playing ? this.velocity : 0);
+    this.onChange();
+  }
+
+  clearMark(k: keyof Marks): void {
+    this.marks = { ...this.marks, [k]: null };
+    this.marksSet = true;
+    this.onChange();
+  }
+
+  /** The guessed marks (from the analysis), unless some were set by hand. */
+  guessedMarks(m: Marks, force = false): void {
+    if (this.marksSet && !force) return;
+    this.marks = m;
+    this.marksSet = false;
     this.onChange();
   }
 

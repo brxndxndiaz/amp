@@ -55,6 +55,8 @@ export interface DeckSnap {
   hot: (number | null)[];
   /** Hot cues' colours, names and saved loops. Absent from older phones. */
   hm?: (HotMeta | null)[];
+  /** INTRO/OUTRO, when set by hand (else each phone guesses them from the analysis). */
+  mk?: import("../analysis/marks").Marks;
   loop: Loop | null;
   track: TrackRef | null;
 }
@@ -416,6 +418,7 @@ export class RoomSession {
       cue: d.cue,
       hot: [...d.hotCues],
       hm: d.hotMeta.map((m) => (m ? { ...m } : null)),
+      ...(d.marksSet ? { mk: { ...d.marks } } : {}),
       loop: d.loop ? { ...d.loop } : null,
       track: this.host.trackOn(ch),
     };
@@ -613,7 +616,7 @@ export class RoomSession {
     pos = Math.max(0, Math.min(d.duration, pos));
     const atEnd = snap.speed > 0 && pos >= d.duration;
     if (typeof snap.mt === "boolean" && snap.mt !== d.masterTempo) void d.setMasterTempo(snap.mt);
-    d.follow({ pos, speed: atEnd ? 0 : snap.speed, playing: atEnd ? false : snap.playing, pitch: snap.pitch, cue: snap.cue, hot: snap.hot ?? [], hm: snap.hm, loop: snap.loop, key: snap.key });
+    d.follow({ pos, speed: atEnd ? 0 : snap.speed, playing: atEnd ? false : snap.playing, pitch: snap.pitch, cue: snap.cue, hot: snap.hot ?? [], hm: snap.hm, mk: snap.mk, loop: snap.loop, key: snap.key });
   }
 
   /** Followers: apply what is due and correct drift. */
