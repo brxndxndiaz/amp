@@ -56,7 +56,8 @@ export function makeHead(skin, { hairColor = 0x16110e, lips = 0x6a3a30, r = 0.1,
   const lipM = mat(lips, 0.7), inside = mat(0x2a1210, 0.9);
   const line = new THREE.Mesh(new THREE.TorusGeometry(r * 0.17, r * 0.022, 6, 16, Math.PI), lipM); line.position.set(0, -r * 0.4, r * 0.86); line.rotation.z = Math.PI; head.add(line);
   const open = new THREE.Mesh(new THREE.SphereGeometry(r * 0.15, 16, 12), inside); open.position.set(0, -r * 0.44, r * 0.84); open.scale.set(1, 0.1, 0.45); head.add(open);
-  if (beard) { const b = new THREE.Mesh(new THREE.SphereGeometry(r * 0.78, 24, 14, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55), mat(hairColor, 1)); b.position.set(0, -r * 0.3, r * 0.1); b.scale.set(0.95, 0.85, 0.95); head.add(b); }
+  if (beard) { // the jaw only, at the front: below the mouth's corners, round the chin
+    const b = new THREE.Mesh(new THREE.SphereGeometry(r * 0.8, 24, 14, 0, Math.PI, Math.PI * 0.6, Math.PI * 0.4), mat(hairColor, 1)); b.position.set(0, -r * 0.3, r * 0.1); b.scale.set(0.95, 0.85, 0.95); head.add(b); }
   const lidMat = skin;
   return {
     head, eyes, brows,
