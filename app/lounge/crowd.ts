@@ -8,7 +8,7 @@
 import * as THREE from "three";
 import { rnd } from "./tex.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { BUILDS, torsoGeometry, makeHead, addHair, makeMitten, makeShoe } from "./body";
+import { BUILDS, torsoGeometry, hipsGeometry, makeHead, addHair, makeMitten, makeShoe } from "./body";
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const clamp = THREE.MathUtils.clamp, smooth = THREE.MathUtils.smoothstep;
@@ -60,7 +60,7 @@ function makePerson(scene, id, you, shadows) {
     const hood = new THREE.Mesh(new THREE.TorusGeometry(0.075 * sc, 0.035 * sc, 10, 22), top); hood.position.set(0, torsoL * 0.95, -0.06 * sc); hood.rotation.x = 1.15; hood.scale.set(1.15, 1, 0.8); torso.add(hood);
     for (const sx of [-1, 1]) { const st = new THREE.Mesh(new THREE.CylinderGeometry(0.0035, 0.0035, 0.1, 6), mat(0xefe9e4)); st.position.set(sx * 0.03, torsoL * 0.84, B.chest * B.depth * sc * 0.98); torso.add(st); }
   }
-  const hipM = new THREE.Mesh(new THREE.CapsuleGeometry(B.hip * sc * 0.92, 0.04, 4, 12), bottom); hipM.rotation.z = Math.PI / 2; hipM.scale.set(1, 1, B.depth); hipM.position.y = -0.02; pelvis.add(hipM);
+  const hipM = new THREE.Mesh(hipsGeometry(B, sc), bottom); pelvis.add(hipM);
   if (botKind === "skirt") { const sk = new THREE.Mesh(new THREE.CylinderGeometry(B.hip * sc * 1.02, B.hip * sc * 1.55, legT * 0.85, 22, 1, true), bottom); sk.material.side = THREE.DoubleSide; sk.position.y = -legT * 0.4; sk.scale.z = 0.85; pelvis.add(sk); }
   const neck = new THREE.Group(); neck.position.y = torsoL + 0.01; torso.add(neck);
   const neckM = cap(0.034 * sc, 0.05, skin); neckM.position.y = 0.02; neck.add(neckM);
@@ -75,11 +75,11 @@ function makePerson(scene, id, you, shadows) {
   const thighs = [cap(0.064 * (B.hip / 0.13), legT - 0.08, legMat), cap(0.064 * (B.hip / 0.13), legT - 0.08, legMat)];
   const shins = [cap(0.05, legS - 0.08, shinMat), cap(0.05, legS - 0.08, shinMat)];
   const sole = mat(0xf0ece4, 0.6);
-  const shoes = [0, 1].map(() => makeShoe(shoe, sole, sc));
+  const shoes = [0, 1].map(() => makeShoe(shoe, sole, sc * 1.12));
   const armR = 0.046 * wide;
   const uppers = [cap(armR, armU - 0.06, top), cap(armR, armU - 0.06, top)];
   const fores = [cap(armR * 0.86, armF - 0.05, topKind === "tee" ? skin : top), cap(armR * 0.86, armF - 0.05, topKind === "tee" ? skin : top)];
-  const mitts = [-1, 1].map((s) => makeMitten(skin, s, sc));
+  const mitts = [-1, 1].map((s) => makeMitten(skin, s, sc * 1.15));
   const hands = mitts.map((m) => m.hand);
   const loose = [...thighs, ...shins, ...shoes, ...uppers, ...fores, ...hands];
   for (const o of loose) scene.add(o);

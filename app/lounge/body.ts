@@ -28,6 +28,7 @@ export function torsoGeometry(b, len, scale = 1) {
   ].map(([r, y]) => new THREE.Vector2(r, y));
   const g = new THREE.LatheGeometry(pts, 28);
   g.scale(1, 1, b.depth);
+  g.rotateY(Math.PI); // the lathe's seam at the back, not down the front
   g.computeVertexNormals();
   return g;
 }
@@ -38,8 +39,9 @@ export function torsoGeometry(b, len, scale = 1) {
  */
 export function makeHead(skin, { hairColor = 0x16110e, lips = 0x6a3a30, r = 0.1, beard = false } = {}) {
   const head = new THREE.Group();
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(r, 32, 24), skin); cranium.scale.set(0.9, 1, 0.97); cranium.position.y = 0.012; head.add(cranium);
-  const jaw = new THREE.Mesh(new THREE.SphereGeometry(r * 0.82, 28, 20), skin); jaw.scale.set(0.92, 0.82, 0.96); jaw.position.set(0, -r * 0.36, r * 0.07); head.add(jaw);
+  // one egg-shaped head (no seam across the face)
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(r, 40, 30), skin); cranium.scale.set(0.88, 1.08, 0.96); cranium.position.y = -r * 0.02; head.add(cranium);
+
   for (const s of [-1, 1]) { const ear = new THREE.Mesh(new THREE.SphereGeometry(r * 0.22, 12, 10), skin); ear.position.set(s * r * 0.88, -r * 0.02, -r * 0.04); ear.scale.set(0.45, 1, 0.75); head.add(ear); }
   const nose = new THREE.Mesh(new THREE.CapsuleGeometry(r * 0.11, r * 0.16, 4, 10), skin); nose.position.set(0, -r * 0.16, r * 0.95); nose.rotation.x = -0.45; nose.scale.z = 0.85; head.add(nose);
   // eyes: whites and an iris; a lid (skin) closes over them to blink
@@ -86,7 +88,7 @@ export function addHair(head, style, hair, hat, r = 0.1) {
     case "curly": add(half(r * 1.04, hair, Math.PI / 2.1), 0, r * 0.08, -r * 0.03, 0.94, 1.05, 1.02, -0.32);
       for (let k = 0; k < 18; k++) { const a = (k / 18) * Math.PI * 2, e = 0.25 + (k % 3) * 0.28; add(new THREE.Mesh(new THREE.SphereGeometry(r * 0.3, 8, 6), hair), Math.cos(a) * Math.cos(e) * r * 0.9, r * 0.12 + Math.sin(e) * r * 0.85, Math.sin(a) * Math.cos(e) * r * 0.9 - r * 0.06); }
       break;
-    case "afro": add(new THREE.Mesh(new THREE.SphereGeometry(r * 1.45, 24, 18), hair), 0, r * 0.32, -r * 0.12, 1.05, 0.95, 1); break;
+    case "afro": add(new THREE.Mesh(new THREE.SphereGeometry(r * 1.32, 24, 18), hair), 0, r * 0.4, -r * 0.55, 1.08, 0.95, 1); break; // round the face, not over it
     case "bun": add(half(r * 1.03, hair, Math.PI / 2.1), 0, r * 0.08, -r * 0.03, 0.94, 1.05, 1.02, -0.3); add(new THREE.Mesh(new THREE.SphereGeometry(r * 0.42, 14, 10), hair), 0, r * 0.95, -r * 0.55); break;
     case "ponytail": add(half(r * 1.03, hair, Math.PI / 2.1), 0, r * 0.08, -r * 0.03, 0.94, 1.05, 1.02, -0.3); { const t = add(new THREE.Mesh(new THREE.CapsuleGeometry(r * 0.2, r * 1.3, 4, 10), hair), 0, -r * 0.15, -r * 1.0); t.rotation.x = 0.3; } break;
     case "long": add(half(r * 1.05, hair, Math.PI / 2), 0, r * 0.06, -r * 0.02, 0.95, 1.08, 1.03, -0.25); add(new THREE.Mesh(new THREE.CapsuleGeometry(r * 0.8, r * 1.4, 6, 14), hair), 0, -r * 0.75, -r * 0.5, 1.05, 1, 0.5); break;
@@ -111,5 +113,13 @@ export function makeShoe(upper, sole, size = 1) {
   const g = new THREE.Group();
   const u = new THREE.Mesh(new RoundedBoxGeometry(0.09 * size, 0.07 * size, 0.24 * size, 3, 0.03 * size), upper); u.position.set(0, 0.035 * size, 0.04 * size); g.add(u);
   const so = new THREE.Mesh(new RoundedBoxGeometry(0.096 * size, 0.022 * size, 0.25 * size, 2, 0.01 * size), sole); so.position.set(0, 0.006 * size, 0.042 * size); g.add(so);
+  return g;
+}
+
+/** Where the trousers (or shorts, or a skirt's lining) meet the hips: a short block, so the legs come out of something. */
+export function hipsGeometry(b, scale = 1) {
+  const g = new THREE.CylinderGeometry(b.hip * scale * 0.97, b.hip * scale * 0.78, 0.1 * scale, 28, 1);
+  g.scale(1, 1, b.depth);
+  g.translate(0, -0.035 * scale, 0);
   return g;
 }
