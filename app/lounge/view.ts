@@ -93,8 +93,10 @@ crowd.setCount(phone ? 5 : 7);
 // a soft warm fill from the back of the room, so the crowd isn't just silhouettes
 const fill = new THREE.SpotLight(0xffc9a0, 6, 7, 0.75, 1, 1.4); fill.position.set(0.2, 2.7, 2.8); fill.target.position.set(0, 0.9, -0.4); scene.add(fill, fill.target);
 const hemi = new THREE.HemisphereLight(0x5a4870, 0x1a0c12, 0.5); scene.add(hemi);
-const down = new THREE.SpotLight(0xffcf9a, 9, 6, 0.55, 0.8, 1.4); down.position.set(0.5, 2.9, -0.35); down.target.position.set(0, 1.0, -1.25); scene.add(down, down.target);
-down.castShadow = true; down.shadow.mapSize.set(phone ? 512 : 1024, phone ? 512 : 1024); down.shadow.bias = -0.0004; down.shadow.normalBias = 0.02;
+const down = new THREE.SpotLight(0xffcf9a, 15, 6, 0.55, 0.8, 1.4); down.position.set(0.45, 2.85, 0.35); down.target.position.set(0, 1.0, -1.3); scene.add(down, down.target);
+// (in front of the booth, far enough that a cap or a head shades the face a little, not the chest)
+down.castShadow = true; down.shadow.mapSize.set(phone ? 1024 : 2048, phone ? 1024 : 2048); down.shadow.bias = -0.0004; down.shadow.normalBias = 0.02;
+down.shadow.focus = 0.62; down.shadow.radius = phone ? 4 : 6; // the shadow map covers the booth, not the whole cone, and its edges are soft
 const wash = new THREE.SpotLight(0xffffff, 0, 4.5, 0.75, 0.95, 1.2); wash.position.set(0, 0.15, -1.9); wash.target.position.set(0, 2.7, -2.2); scene.add(wash, wash.target);
 // two moving heads on the floor behind the desk, with visible beams in the haze
 const beamMat = () => new THREE.ShaderMaterial({
