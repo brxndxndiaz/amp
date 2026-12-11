@@ -37,7 +37,9 @@ function makePerson(scene, id, you, shadows) {
   const pick = (a) => a[Math.floor(q() * a.length)];
   const H = 1.58 + q() * 0.3; // height
   const skin = pick(SKIN), top = you ? 0x2a2f3a : pick(TOPS), bottom = pick(BOTTOMS), shoe = q() < 0.5 ? 0xe8e4dc : 0x18181a;
-  const hairCol = pick(HAIR), hat = pick(HATS);
+  const lum = (c) => { const k = new THREE.Color(c); return 0.2126 * k.r + 0.7152 * k.g + 0.0722 * k.b; };
+  let hairCol = pick(HAIR); const hat = pick(HATS);
+  if (Math.abs(lum(hairCol) - lum(skin)) < 0.1) hairCol = HAIR.reduce((a, b) => (Math.abs(lum(b) - lum(skin)) > Math.abs(lum(a) - lum(skin)) ? b : a)); // hair that reads against the skin
   // the figure: a build, a top (tee, long sleeves, a hoodie, a jacket over a shirt) and a bottom (trousers, shorts, a skirt)
   const build = pick(["slim", "slim", "broad", "curvy", "curvy", "solid"]);
   const topKind = you ? "hoodie" : pick(["tee", "tee", "long", "hoodie", "jacket", "jacket"]);

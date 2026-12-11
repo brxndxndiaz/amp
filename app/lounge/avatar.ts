@@ -84,7 +84,7 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
   function build() {
     if (fig) { root.remove(fig.group); fig.dispose(); }
     const headStyle = L.head === "beanie" ? "beanie" : L.head === "cap" ? "cap" : "short";
-    fig = makeFigure({ height: HGT, build: "broad", skin: L.skin, top: L.hoodie, bottom: 0x23232a, shoe: 0x1a1a1e, hat: L.beanie, topKind: L.top === "tee" ? "tee" : "hoodie", botKind: "pants", hair: { style: headStyle, color: 0x16110e }, hands: false });
+    fig = makeFigure({ height: HGT, build: "broad", skin: L.skin, top: L.hoodie, bottom: 0x23232a, shoe: 0x1a1a1e, hat: L.beanie, topKind: L.top === "tee" ? "tee" : "hoodie", botKind: "pants", hair: { style: headStyle, color: 0x16110e }, hands: false, first: true });
     root.add(fig.group); fig.body.castShadow = true; fig.body.receiveShadow = true;
     ({ hips, spine, chest, neck, head } = fig.bones); face = fig.face; M = fig.materials;
     headC.position.copy(fig.at.head).sub(V(0, 0, 0)).negate().add(V(0, 1.575 * kH, 0.005)); head.add(headC);
@@ -118,7 +118,7 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
     Object.assign(L, next);
     const kind = JSON.stringify([L.top, L.head]);
     if (kind !== built) { built = kind; build(); }
-    M.skin.color.set(L.skin); skin.color.set(L.skin); M.top.color.set(L.hoodie); M.hat.color.set(L.beanie); canMat.color.set(L.cans);
+    fig.tint("skin", L.skin); skin.color.set(L.skin); fig.tint("top", L.hoodie); fig.tint("hat", L.beanie); canMat.color.set(L.cans);
   }
   setLook({});
 
@@ -257,6 +257,7 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
     st.mouth += ((hit ? 1 : 0) - st.mouth) * Math.min(1, dt * 8);
     face.setMouth(st.mouth * 0.85, 0.3 + 0.6 * G);
     root.updateMatrixWorld(true);
+    { const on = !!fig.ready; cans.visible = on; for (const a of Object.values(arms)) a.H.hand.visible = on; } // shown once the body is
 
     // headphones between worn and pressed to the cueing ear
     {
