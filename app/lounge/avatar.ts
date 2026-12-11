@@ -9,7 +9,7 @@
 // A real action always wins over a gesture.
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { torsoGeometry, makeHead } from "./body";
+import { makeFigure } from "./figure";
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...o });
@@ -74,58 +74,51 @@ function makeHand(s, skin) {
 /** `opts.x`: where along the booth this DJ stands (0 alone; either side of the mixer back to back). */
 export function makeDJ(scene, booth, look = {}, opts = {}) {
   const L = { skin: 0xa8714f, hoodie: 0xcfc2aa, beanie: 0x2e2a36, cans: 0x16161a, top: "hoodie", head: "beanie", ...look };
-  const skin = std(L.skin, { roughness: 0.7 }), hoodie = std(L.hoodie, { roughness: 1 }), cuffMat = std(new THREE.Color(L.hoodie).multiplyScalar(0.8), { roughness: 1 });
+  const skin = std(L.skin, { roughness: 0.7 }); // the hands' own
   const root = new THREE.Group(); root.position.set(opts.x ?? 0, 0, -1.43); scene.add(root);
-  const hips = new THREE.Group(); hips.position.y = 0.98; root.add(hips);
-  const torso = new THREE.Group(); hips.add(torso);
-  const body = new THREE.Mesh(torsoGeometry({ shoulder: 0.168, chest: 0.16, waist: 0.145, hip: 0.142, depth: 0.74 }, 0.5), hoodie); body.position.y = -0.03; torso.add(body);
-  const pocket = new THREE.Mesh(new RoundedBoxGeometry(0.2, 0.1, 0.03, 2, 0.012), cuffMat); pocket.position.set(0, 0.12, 0.105); torso.add(pocket);
-  const hood = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.04, 10, 24), hoodie); hood.position.set(0, 0.47, -0.05); hood.rotation.x = 1.15; hood.scale.set(1.15, 1, 0.8); torso.add(hood);
-  const strings = [-1, 1].map((s) => { const str = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.12, 6), std(0xefe9e4)); str.geometry.translate(0, -0.06, 0); str.position.set(s * 0.035, 0.44, 0.112); torso.add(str); return str; });
-  const neck = new THREE.Group(); neck.position.set(0, 0.48, 0.0); torso.add(neck);
-  const neckM = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.09, 14), skin); neckM.position.y = 0.03; neck.add(neckM);
-  const face = makeHead(skin, { r: 0.105, hairColor: 0x16110e });
-  const head = face.head; head.position.y = 0.12; neck.add(head);
-  const hatMat = std(L.beanie, { roughness: 1 });
-  const beanie = new THREE.Mesh(new THREE.SphereGeometry(0.113, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), hatMat); beanie.position.y = 0.03; beanie.rotation.x = -0.18; beanie.scale.set(0.97, 1.05, 1.02); head.add(beanie);
-  const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.106, 0.02, 10, 40), hatMat); cuff.position.set(0, 0.04, -0.008); cuff.rotation.x = Math.PI / 2 - 0.18; cuff.scale.set(0.97, 1.02, 1); head.add(cuff);
-  // a cap (crown and a brim to the front) and short hair, for when it isn't a beanie
-  const cap = new THREE.Group(); head.add(cap);
-  const crown = new THREE.Mesh(new THREE.SphereGeometry(0.11, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), hatMat); crown.position.y = 0.035; crown.scale.set(0.98, 0.85, 1.02); cap.add(crown);
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.008, 24, 1, false, -Math.PI / 2, Math.PI), hatMat); brim.position.set(0, 0.032, 0.095); brim.scale.set(1.15, 1, 1.05); brim.rotation.x = 0.18; cap.add(brim);
-  const hairMat = std(0x16110e, { roughness: 1 });
-  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.108, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2.3), hairMat); hair.position.y = 0.012; hair.rotation.x = -0.25; hair.scale.set(0.98, 1.06, 1.03); head.add(hair);
+  // the body: one skinned figure (figure.ts); the hands are the DJ's own, with fingers that work the controls
+  const HGT = 1.85, kH = HGT / 1.7;
+  let fig, hips, spine, chest, neck, head, face, M;
+  const headC = new THREE.Object3D(), wornPose = new THREE.Object3D(), earPose = [-1, 1].map(() => new THREE.Object3D());
+  const shoulders = { L: new THREE.Object3D(), R: new THREE.Object3D() };
+  function build() {
+    if (fig) { root.remove(fig.group); fig.dispose(); }
+    const headStyle = L.head === "beanie" ? "beanie" : L.head === "cap" ? "cap" : "short";
+    fig = makeFigure({ height: HGT, build: "broad", skin: L.skin, top: L.hoodie, bottom: 0x23232a, shoe: 0x1a1a1e, hat: L.beanie, topKind: L.top === "tee" ? "tee" : "hoodie", botKind: "pants", hair: { style: headStyle, color: 0x16110e }, hands: false });
+    root.add(fig.group); fig.body.castShadow = true; fig.body.receiveShadow = true;
+    ({ hips, spine, chest, neck, head } = fig.bones); face = fig.face; M = fig.materials;
+    headC.position.copy(fig.at.head).sub(V(0, 0, 0)).negate().add(V(0, 1.575 * kH, 0.005)); head.add(headC);
+    for (const S of ["L", "R"]) { shoulders[S].position.copy(fig.at["up" + S]).sub(fig.at.chest); chest.add(shoulders[S]); }
+  }
+  build();
+  // the headphones are sized to this head (radius ~0.133, narrower side to side)
+  wornPose.position.set(0, L.head === "hair" ? -0.004 : 0.008, -0.012); wornPose.rotation.x = -0.32; headC.add(wornPose);
+  earPose.forEach((o, i) => { const s = i ? 1 : -1; o.position.set(-s * 0.018, 0.012, -0.01); o.rotation.z = s * 0.2; o.rotation.x = -0.12; headC.add(o); });
 
   // headphones: on the head; one cup pressed to the ear to cue
   const cans = new THREE.Group(); scene.add(cans);
   const canMat = std(L.cans, { roughness: 0.4, metalness: 0.2 }), padMat = std(0x0a0a0c, { roughness: 1 });
   cans.add(new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.011, 8, 40, Math.PI), canMat));
   const cups = [-1, 1].map((s) => { const g = new THREE.Group(); g.position.set(s * 0.128, -0.01, 0); cans.add(g); const c = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.032, 24), canMat); c.rotation.z = Math.PI / 2; g.add(c); const p = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.012, 8, 20), padMat); p.rotation.y = Math.PI / 2; p.position.x = -s * 0.017; g.add(p); return g; });
-  const wornPose = new THREE.Object3D(); wornPose.position.set(0, 0.005, -0.012); wornPose.rotation.x = -0.32; head.add(wornPose);
-  const earPose = [-1, 1].map((s) => { const o = new THREE.Object3D(); o.position.set(-s * 0.018, 0.012, -0.01); o.rotation.z = s * 0.2; o.rotation.x = -0.12; head.add(o); return o; });
+  cans.scale.set(1.0, 1.16, 1.1);
 
-  // arms: laid out in world space by IK each frame
-  const UA = 0.29, FA = 0.27;
+  // arms: the figure's, aimed by IK each frame; the hands are separate meshes placed at the wrist
+  const UA = fig.lengths.armU, FA = fig.lengths.armF;
   const mkArm = (s) => {
-    const shoulder = new THREE.Object3D(); shoulder.position.set(s * 0.155, 0.41, 0); torso.add(shoulder);
-    const up = new THREE.Mesh(new THREE.CapsuleGeometry(0.043, UA, 6, 14), hoodie);
-    const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.037, FA, 6, 14), hoodie);
-    const cuffM = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.038, 0.03, 14), cuffMat);
-    const H = makeHand(s, skin);
-    for (const o of [up, fore, cuffM, H.hand]) scene.add(shade(o));
-    return { s, shoulder, up, fore, cuff: cuffM, H, tip: V(), goal: V(), palm: V(0, -1, 0), roll: 0, yaw: 0, grab: null, regrip: -1, gripA: 0, task: null, ready: false, poleW: V(s * 0.35, -1, -0.25) };
+    const S = s > 0 ? "L" : "R", H = makeHand(s, skin);
+    scene.add(shade(H.hand));
+    return { s, S, shoulder: shoulders[S], H, tip: V(), goal: V(), palm: V(0, -1, 0), roll: 0, yaw: 0, grab: null, regrip: -1, gripA: 0, task: null, ready: false, poleW: V(s * 0.35, -1, -0.25) };
   };
   const arms = { a: mkArm(1), b: mkArm(-1) }; // a = the DJ's left (deck A side), b = right
-  shade(root); shade(cans);
+  shade(cans);
 
   /** Dress the DJ: skin, top (hoodie or tee) and its colour, head (beanie, cap or hair), headphones. */
+  let built = JSON.stringify([L.top, L.head]);
   function setLook(next) {
     Object.assign(L, next);
-    skin.color.set(L.skin); hoodie.color.set(L.hoodie); cuffMat.color.set(L.hoodie).multiplyScalar(0.8); hatMat.color.set(L.beanie); canMat.color.set(L.cans);
-    const tee = L.top === "tee";
-    hood.visible = pocket.visible = !tee; for (const st of strings) st.visible = !tee;
-    for (const arm of Object.values(arms)) { arm.fore.material = tee ? skin : hoodie; arm.cuff.visible = !tee; }
-    beanie.visible = cuff.visible = L.head === "beanie"; cap.visible = L.head === "cap"; hair.visible = L.head === "hair" || L.head === "cap";
+    const kind = JSON.stringify([L.top, L.head]);
+    if (kind !== built) { built = kind; build(); }
+    M.skin.color.set(L.skin); skin.color.set(L.skin); M.top.color.set(L.hoodie); M.hat.color.set(L.beanie); canMat.color.set(L.cans);
   }
   setLook({});
 
@@ -157,16 +150,16 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
     get x() { return root.position.x; },
     /** Take this DJ out of the room (they left the booth). */
     dispose() {
-      const all = [root, cans, ...Object.values(arms).flatMap((a) => [a.up, a.fore, a.cuff, a.H.hand])];
+      const all = [root, cans, ...Object.values(arms).map((a) => a.H.hand)];
+      fig.dispose();
       for (const o of all) { scene.remove(o); o.traverse((x) => { x.geometry?.dispose?.(); }); }
-      for (const m of [skin, hoodie, cuffMat, hatMat, hairMat, canMat, padMat]) m.dispose();
+      for (const m of [skin, canMat, padMat]) m.dispose();
     },
     arms, st, setLook, get look() { return { ...L }; },
   };
 
   // ---------- IK ----------
   const Y = V(0, 1, 0);
-  function limb(mesh, a, b) { const d = V().subVectors(b, a); mesh.position.addVectors(a, b).multiplyScalar(0.5); mesh.quaternion.setFromUnitVectors(Y, d.normalize()); }
   /**
    * Lay out one arm so the hand's contact point lands on `tip`, the palm facing `palmN`. `arm.yaw` turns the whole
    * hand about the vertical through the contact point (a knob being turned): the wrist swings round the cap and the
@@ -193,9 +186,7 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
     arm.poleW.lerp(pole, 0.2);
     const p = arm.poleW.clone().normalize(); p.addScaledVector(dir, -p.dot(dir)).normalize();
     const E = V().copy(S).addScaledVector(dir, x).addScaledVector(p, h);
-    limb(arm.up, S, E); limb(arm.fore, E, W);
-    const fd = V().subVectors(W, E).normalize();
-    arm.cuff.position.copy(W).addScaledVector(fd, -0.012); arm.cuff.quaternion.setFromUnitVectors(Y, fd);
+    fig.aim("up" + arm.S, S, E); fig.bones["up" + arm.S].updateMatrixWorld(true); fig.aim("fo" + arm.S, E, W); fig.bones["fo" + arm.S].updateMatrixWorld(true);
     arm.H.hand.position.copy(W); arm.H.hand.quaternion.copy(q);
   }
 
@@ -247,14 +238,16 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
     st.lean += (leanT - st.lean) * Math.min(1, dt * 6);
     // looking up: through a build towards the drop, and on the drop itself
     st.back += ((build ? 0.1 + 0.3 * buildP : m.playing && m.brk ? 0.12 : hit ? 0.2 : 0) - st.back) * Math.min(1, dt * 3);
-    hips.position.y = 0.98 - st.dip + st.hop + st.ret;
+    hips.position.y = fig.at.hips.y - st.dip + st.hop + st.ret;
     hips.rotation.y = st.twist + (st.turn || 0);
-    torso.rotation.set(st.lean + st.dip * 1.5, st.twist * 0.6, roll);
+    const leanX = st.lean + st.dip * 1.5;
+    spine.rotation.set(leanX * 0.55, st.twist * 0.3, roll * 0.5); chest.rotation.set(leanX * 0.45, st.twist * 0.3, roll * 0.5);
     if (ctrl.cue) st.cueSide = ctrl.cue;
     st.cue += ((ctrl.cue ? 1 : 0) - st.cue) * Math.min(1, dt * 5);
     const lookX = busy.length ? clamp(busy[0].goal.x * 1.4, -0.4, 0.4) : 0;
     st.glance += (lookX - st.glance) * Math.min(1, dt * 6);
-    neck.rotation.set(0.32 + st.nod * 1.6 - st.lean * 0.6 - st.back - (st.turn ? Math.abs(st.turn) * 0.5 : 0), st.glance - st.twist * 0.5 + (st.turn || 0) * 0.6, -st.cueSide * st.cue * 0.22 - roll * 0.9);
+    { const nx = 0.32 + st.nod * 1.6 - st.lean * 0.6 - st.back - (st.turn ? Math.abs(st.turn) * 0.5 : 0), ny = st.glance - st.twist * 0.5 + (st.turn || 0) * 0.6, nz = -st.cueSide * st.cue * 0.22 - roll * 0.9;
+      neck.rotation.set(nx * 0.45, ny * 0.5, nz * 0.5); head.rotation.set(nx * 0.55, ny * 0.5, nz * 0.5); }
     // eyes shut in a breakdown or a build, and now and then when the track is at its fullest; mouth open on a drop
     const feel = deep || hit || (G > 0.85 && bar % 8 === 6);
     st.eyes += ((feel ? 0.12 : 1) - st.eyes) * Math.min(1, dt * 8);
@@ -263,7 +256,6 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
     face.setBrows(hit ? 1 : build ? 0.4 * buildP : 0);
     st.mouth += ((hit ? 1 : 0) - st.mouth) * Math.min(1, dt * 8);
     face.setMouth(st.mouth * 0.85, 0.3 + 0.6 * G);
-    strings.forEach((sg, i) => { sg.rotation.x = -st.lean * 0.9 + st.dip * 3; sg.rotation.z = -roll + (i ? 1 : -1) * 0.04; });
     root.updateMatrixWorld(true);
 
     // headphones between worn and pressed to the cueing ear
@@ -272,7 +264,7 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
       wornPose.matrixWorld.decompose(a, qa, sc);
       earPose[st.cueSide === 1 ? 1 : 0].matrixWorld.decompose(b, qb, sc);
       const k = smooth(st.cue, 0, 1);
-      cans.position.lerpVectors(a, b, k); cans.quaternion.copy(qa).slerp(qb, k);
+      cans.position.lerpVectors(a, b, k); cans.quaternion.copy(qa).slerp(qb, k); cans.scale.set(1.0, 1.16, 1.1);
       cans.updateMatrixWorld(true);
     }
 
