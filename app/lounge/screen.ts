@@ -100,8 +100,9 @@ function header(g, d, x0, y0, w, size, right) {
   g.fillStyle = d.playing ? p.accent : MUTED; g.fillText(text, right ? x0 + w : x0, y0);
 }
 
-export function makeScreen(decks) {
-  const canvas = document.createElement("canvas"); canvas.width = 1024; canvas.height = 640;
+/** `scale` < 1 draws the same screen into a smaller canvas (phones: the laptop is a few dozen pixels across there). */
+export function makeScreen(decks, scale = 1) {
+  const canvas = document.createElement("canvas"); canvas.width = Math.round(1024 * scale); canvas.height = Math.round(640 * scale);
   const g = canvas.getContext("2d");
   const [A, B] = decks;
   const spanFor = () => {
@@ -112,7 +113,8 @@ export function makeScreen(decks) {
     canvas,
     /** The laptop: header, both decks zoomed, both overviews. */
     draw() {
-      const W = canvas.width, H = canvas.height, pad = 18;
+      const W = 1024, H = 640, pad = 18;
+      g.setTransform(scale, 0, 0, scale, 0, 0);
       g.fillStyle = "#08080A"; g.fillRect(0, 0, W, H);
       header(g, A, pad, 40, W / 2 - pad, 22, false); header(g, B, W / 2, 40, W / 2 - pad, 22, true);
       const span = spanFor();

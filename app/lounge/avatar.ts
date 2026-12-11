@@ -146,7 +146,7 @@ export function makeDJ(scene, booth, look = {}, opts = {}) {
     /** A hand up to meet the other DJ's at `point` (a high five, back to back, when a mix lands). */
     five(side, point, ms = 650) { give(arms[side], { point: point.clone(), kind: "five", end: now() + ms / 1000 }); },
     /** "solo": alone at the booth; "on": mixing; "off": the other DJ is mixing. `partnerX`: where the other DJ stands. */
-    duty: "solo", partnerX: 0,
+    duty: "solo", get ready() { return !!fig.ready; }, partnerX: 0,
     get x() { return root.position.x; },
     /** Take this DJ out of the room (they left the booth). */
     dispose() {

@@ -10,6 +10,8 @@ import { sense } from "./analyse";
 import { buildRoom, COL } from "./scene";
 import { makeDJ } from "./avatar";
 import { makeCrowd } from "./crowd";
+import { setFigureCompiler } from "./figure";
+import { bakeStatic } from "./bake";
 import { dotTex } from "./tex";
 import { makeScreen } from "./screen";
 
@@ -37,6 +39,8 @@ renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 const scene = new THREE.Scene();
+// people's shaders compile without blocking a frame (KHR_parallel_shader_compile where the browser has it)
+setFigureCompiler((obj) => renderer.compileAsync(obj, camera, scene));
 scene.background = new THREE.Color(0x07050a);
 scene.fog = new THREE.FogExp2(0x0b070d, 0.05);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 30);
@@ -57,10 +61,23 @@ controls.addEventListener("end", () => { touched = performance.now(); });
 const R = buildRoom(scene, { phone });
 const booth = R.booth;
 // The laptop shows both decks' waveforms, as amp's screen does; the same picture runs above the booth controls.
-const screen = makeScreen(decks);
+const screen = makeScreen(decks, phone ? 0.5 : 1);
 
 const screenTex = new THREE.CanvasTexture(screen.canvas); screenTex.colorSpace = THREE.SRGBColorSpace; screenTex.anisotropy = 4;
 booth.screen.material = new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false });
+// Everything in the room that never moves, merged into one mesh per material (a handful of draw calls instead of
+// hundreds). Kept apart: whatever the booth hands to the scene (knobs, jogs, faders, pads, screen, anchors), and the
+// window's sky, the lava lamp and the string lights, which animate.
+{
+  const keep = [R.sky, R.bulbs, R.lava?.glass, ...(R.lava?.blobs ?? [])];
+  const collect = (v, d) => { if (!v || d > 4) return; if (v.isObject3D) { keep.push(v); return; } if (Array.isArray(v)) { for (const x of v) collect(x, d + 1); return; } if (typeof v === "object" && !v.isMaterial && !v.isTexture && !v.isColor && !v.isVector3) for (const k in v) collect(v[k], d + 1); };
+  for (const k in booth) if (k !== "ctrl") collect(booth[k], 0); // the controller itself never moves; its knobs, faders, jogs and pads do
+  const liveMats = [...(R.neon ?? []).map((n) => n.mat), ...(booth.cones ?? []).map((c) => c.led?.material)].filter(Boolean);
+  const baked = bakeStatic(scene, scene.children.slice(), keep, liveMats);
+  // phones: the booth's small moving parts cast no shadow (the shadow map is too coarse to show them there)
+  if (phone) for (const o of keep) o?.traverse?.((x) => { if (x.isMesh && x !== R.sky) x.castShadow = false; });
+  if (location.search.includes("debug")) console.log("room baked", baked);
+}
 let screenAt = 0;
 // ---------- who's at the booth: one DJ in the middle, or two back to back, each on their own deck's side ----------
 const crew = new Map(); // key → avatar (key: the DJ's client id, or "one" when alone)
@@ -72,7 +89,7 @@ function syncCrew() {
   for (const [k, a] of crew) if (!want.some((w) => w.key === k)) { a.dispose(); crew.delete(k); }
   for (const w of want) {
     let a = crew.get(w.key);
-    if (!a) { a = makeDJ(scene, booth, w.look, { x: w.x }); a.lookKey = JSON.stringify(w.look ?? {}); crew.set(w.key, a); }
+    if (!a) { a = makeDJ(scene, booth, w.look, { x: w.x }); a.lookKey = JSON.stringify(w.look ?? {}); crew.set(w.key, a); if (phone) for (const arm of Object.values(a.arms)) arm.H.hand.traverse((x) => { x.castShadow = false; }); }
     const lk = JSON.stringify(w.look ?? {});
     if (lk !== a.lookKey) { a.lookKey = lk; a.setLook(w.look ?? {}); }
     a.home = w.home;
@@ -202,18 +219,32 @@ const S = { I: 0, kick: 0, hat: 0, mid: 0, mixB: 0.5, energy: 0, flash: 0, lastB
 const flashes = [];
 const col = new THREE.Color(), tmpC = new THREE.Color(), warm = COL.warm.clone();
 let last = performance.now();
-let slow = 0, hudKey = "";
+let hudKey = "", settledAt = 0, slowW = 0, fastW = 0, flips = 0;
+const win = { t: performance.now(), n: 0 }, prMax = pr;
 
 function frame() {
   if (stopped) return;
   raf = requestAnimationFrame(frame);
   const now = performance.now(), dtReal = Math.min(0.25, (now - last) / 1000), dt = Math.min(0.05, dtReal); last = now;
   // the screens, at up to 30 frames a second
-  if (now - screenAt > 33) { screenAt = now; screen.draw(); screenTex.needsUpdate = true; }
+  if (now - screenAt > (phone ? 66 : 33)) { screenAt = now; screen.draw(); screenTex.needsUpdate = true; } // each update is a texture upload
   S.fps += (1 / Math.max(dt, 1e-3) - S.fps) * 0.05;
-  // drop the resolution a step if this device can't keep up
-  if (S.fps < 40) slow += dt; else slow = Math.max(0, slow - dt);
-  if (slow > 2 && pr > 0.75) { pr = Math.max(0.75, pr - 0.25); renderer.setPixelRatio(pr); resize(); slow = 0; }
+  // Resolution follows what this device can keep up with, measured over 1 s windows once the room has settled
+  // (everyone built, 3 s on): down a step after two slow windows, back up after four fast ones, at most four
+  // changes (each one reallocates the canvas, which is a visible hitch).
+  {
+    const built = crowd.people.every((p) => !p.g.visible || p.f.ready) && [...crew.values()].every((d) => d.ready !== false);
+    if (!built) settledAt = 0; else if (!settledAt) settledAt = now;
+    win.n++;
+    if (now - win.t >= 1000) {
+      const fps = (win.n * 1000) / (now - win.t); win.t = now; win.n = 0;
+      if (settledAt && now - settledAt > 3000 && flips < 4) {
+        if (fps < 45) { fastW = 0; if (++slowW >= 2 && pr > 0.75) { pr = Math.max(0.75, pr - 0.25); renderer.setPixelRatio(pr); resize(); slowW = 0; flips++; } }
+        else if (fps > 57) { slowW = 0; if (++fastW >= 4 && pr < prMax) { pr = Math.min(prMax, pr + 0.25); renderer.setPixelRatio(pr); resize(); fastW = 0; flips++; } }
+        else { slowW = 0; fastW = 0; }
+      }
+    }
+  }
 
   held.clear(); for (const x of host.fx()) held.add(x);
   watchDJ(now); syncRoom();

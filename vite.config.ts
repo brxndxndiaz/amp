@@ -9,6 +9,8 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 export default defineConfig({
   plugins: [svelte()],
   publicDir: false,
+  // workers (the lounge's body builder) are their own bundles, next to the lounge chunk
+  worker: { format: "es", rolldownOptions: { output: { entryFileNames: "lounge/[name]-[hash].js", chunkFileNames: "lounge/[name]-[hash].js" } } },
   build: {
     outDir: "public",
     emptyOutDir: false,
