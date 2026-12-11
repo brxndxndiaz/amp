@@ -62,7 +62,30 @@ const screen = makeScreen(decks);
 const screenTex = new THREE.CanvasTexture(screen.canvas); screenTex.colorSpace = THREE.SRGBColorSpace; screenTex.anisotropy = 4;
 booth.screen.material = new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false });
 let screenAt = 0;
-const dj = makeDJ(scene, booth);
+// ---------- who's at the booth: one DJ in the middle, or two back to back, each on their own deck's side ----------
+const crew = new Map(); // key → avatar (key: the DJ's client id, or "one" when alone)
+let dj = null;
+const SIDE_X = 0.33;
+function syncCrew() {
+  const list = (host.djs?.() ?? []).slice().sort((x, y) => (x.home < y.home ? -1 : 1));
+  const want = list.length >= 2 ? list.slice(0, 2).map((p) => ({ key: p.id, home: p.home, look: p.look, x: p.home === "a" ? SIDE_X : -SIDE_X })) : [{ key: "one", home: list[0]?.home ?? null, look: list[0]?.look ?? {}, x: 0 }];
+  for (const [k, a] of crew) if (!want.some((w) => w.key === k)) { a.dispose(); crew.delete(k); }
+  for (const w of want) {
+    let a = crew.get(w.key);
+    if (!a) { a = makeDJ(scene, booth, w.look, { x: w.x }); a.lookKey = JSON.stringify(w.look ?? {}); crew.set(w.key, a); }
+    const lk = JSON.stringify(w.look ?? {});
+    if (lk !== a.lookKey) { a.lookKey = lk; a.setLook(w.look ?? {}); }
+    a.home = w.home;
+  }
+  const all = [...crew.values()];
+  for (const a of all) a.partnerX = all.length > 1 ? all.find((o) => o !== a).x : 0;
+  dj = all[0];
+}
+syncCrew();
+/** The DJ playing deck `ch` (back to back: that deck's DJ; alone: the one DJ). */
+const djFor = (ch) => { for (const a of crew.values()) if (a.home === ch) return a; return dj; };
+/** The DJ a mixer change came from, else the DJ of the deck it moved towards. */
+const djBy = (id, ch) => crew.get(id) ?? djFor(ch);
 const crowd = makeCrowd(scene, { phone });
 crowd.setCount(phone ? 5 : 7);
 
@@ -134,28 +157,41 @@ function watchDJ(now) {
     const w = was[d.ch], id = d.trackId();
     const loaded = id !== w.id;
     if (loaded) { if (id) { loading.add(d.ch); setTimeout(() => loading.delete(d.ch), 900); } w.id = id; }
-    if (d.playing !== w.playing) { dj.tap(d.ch, d.ch + ".play"); if (d.playing && (d === A ? B : A).playing) cheer(); w.playing = d.playing; }
-    if (Math.abs(d.filter - w.filter) > 0.004) { dj.ride("f" + d.ch, d.ch + ".filter", d.ch, { knob: booth.decks[d.ch].filter }); w.filter = d.filter; }
+    const me = djFor(d.ch);
+    if (d.playing !== w.playing) { me.tap(d.ch, d.ch + ".play"); if (d.playing && (d === A ? B : A).playing) cheer(); w.playing = d.playing; }
+    if (Math.abs(d.filter - w.filter) > 0.004) { me.ride("f" + d.ch, d.ch + ".filter", crew.size > 1 ? (d.ch === "a" ? "b" : "a") : d.ch, { knob: booth.decks[d.ch].filter }); w.filter = d.filter; }
     // a jump in the track (a hot cue, a loop, BEAT JUMP): a finger on the pads
     const pos = d.buf ? d.heard() : 0, expect = w.pos + ((now - w.at) / 1000) * (d.playing ? d.rate : 0);
-    if (d.buf && w.at && !loaded && Math.abs(pos - expect) > 0.35) dj.tap(d.ch, d.ch + ".pads");
+    if (d.buf && w.at && !loaded && Math.abs(pos - expect) > 0.35) me.tap(d.ch, d.ch + ".pads");
     w.pos = pos; w.at = now;
   }
   const xf = host.xfader();
-  if (Math.abs(xf - was.xf) > 0.004) { const before = was.xf; dj.ride("xf", "xf"); if (A.playing && B.playing && Math.sign(before) !== Math.sign(xf) && xf !== 0) cheer(); was.xf = xf; }
+  if (Math.abs(xf - was.xf) > 0.004) {
+    const before = was.xf, who = djBy(host.mixBy?.(), xf > before ? "b" : "a");
+    // the crossfader is in the middle: back to back, the DJ reaches it with the inner hand
+    who.ride("xf", "xf", crew.size > 1 ? (who.home === "a" ? "b" : "a") : undefined);
+    if (A.playing && B.playing && Math.sign(before) !== Math.sign(xf) && xf !== 0) { cheer(); fiveAt = now + 700; }
+    was.xf = xf;
+  }
+  // back to back: when a mix lands (the crossfader all the way over), a high five over the mixer
+  if (fiveAt && now > fiveAt && crew.size > 1 && Math.abs(host.xfader()) > 0.9) {
+    fiveAt = 0;
+    const at = booth.anchors.xf.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.42, -0.12));
+    for (const a of crew.values()) a.five(a.home === "a" ? "b" : "a", at.clone().add(new THREE.Vector3(a.x > 0 ? 0.025 : -0.025, 0, 0)));
+  }
+  if (fiveAt && now > fiveAt + 4000) fiveAt = 0;
   // BEAT FX on: a finger held on the effect's button, as on the controller (echo, sweep or roll, the nearest the booth has)
   const fx = [...held].join();
   if (fx !== was.fx) {
-    for (const name of ["echo", "sweep", "roll"]) { if (held.has(name) && !was.fx.includes(name)) { dj.hold("fx." + name, "fx." + name, name === "echo" ? "a" : "b"); cheer(); } if (!held.has(name) && was.fx.includes(name)) dj.release("fx." + name); }
+    for (const name of ["echo", "sweep", "roll"]) { if (held.has(name) && !was.fx.includes(name)) { djBy(host.mixBy?.(), name === "echo" ? "a" : "b").hold("fx." + name, "fx." + name, crew.size > 1 ? undefined : name === "echo" ? "a" : "b"); cheer(); } if (!held.has(name) && was.fx.includes(name)) for (const a of crew.values()) a.release("fx." + name); }
     was.fx = fx;
   }
 }
-let lookKey = "";
+let fiveAt = 0;
 const syncRoom = () => {
   const n = Math.max(0, Math.min(12, host.listeners()));
   if (n !== crowd.count()) crowd.setCount(n);
-  const look = host.look(), key = JSON.stringify(look ?? {});
-  if (key !== lookKey) { lookKey = key; dj.setLook(look ?? {}); }
+  syncCrew();
 };
 const ro = new ResizeObserver(resize); ro.observe(canvas); resize();
 
@@ -270,15 +306,24 @@ function frame() {
   }
   booth.xcap.position.x = -host.xfader() * 0.045;
   // the browse knob turns while a track is loading (scrolling to it)
-  if (loading.size) { booth.browse.rotation.y += dt * 3; for (const ch of loading) dj.ride("load" + ch, "browse", ch, { knob: booth.browse, linger: 0.6 }); }
+  if (loading.size) { booth.browse.rotation.y += dt * 3; for (const ch of loading) djFor(ch).ride("load" + ch, "browse", crew.size > 1 ? (ch === "a" ? "b" : "a") : ch, { knob: booth.browse, linger: 0.6 }); }
   for (const [name, mesh] of Object.entries(booth.fx)) mesh.material.emissiveIntensity = held.has(name) ? 2.5 : 0.06;
 
   // ---------- the DJ ----------
   const quietA = A.playing && A.an && A.audible() < 0.2, quietB = B.playing && B.an && B.audible() < 0.2;
   const loudA = A.playing && A.audible() > 0.3, loudB = B.playing && B.audible() > 0.3;
   const cue = quietA && loudB ? 1 : quietB && loudA ? -1 : 0;
-  dj.update(dtReal, { playing: !!L, phase: L ? L.phase : 0, beat: L ? L.beat : 0, bar: L ? L.bar : 0, barBeat: L ? L.barBeat : 0, energy: E, I: L ? L.I : 0, kick: S.kick, kickBar: L ? L.kickBar : 0, mid: S.mid, brk: L ? L.brk : false, dropBeats: L ? L.sinceDrop / L.beatSec : 1e9, toDropBeats: L ? L.toDrop / L.beatSec : 1e9, returnBeats: L ? L.sinceReturn / L.beatSec : 1e9 }, { cue, playing: { a: A.playing, b: B.playing } });
-  crowd.update(dtReal, { dj: dj.st.gesture, cheer: now < cheerUntil, playing: !!L, phase: L ? L.phase : 0, beat: L ? L.beat : 0, bar: L ? L.bar : 0, barBeat: L ? L.barBeat : 0, I: L ? L.I * Math.min(1, E * 1.2) : 0, kickBar: L ? L.kickBar : 0, brk: L ? L.brk : false, dropBeats: L ? L.sinceDrop / L.beatSec : 1e9, toDropBeats: L ? L.toDrop / L.beatSec : 1e9 });
+  const room = { playing: !!L, phase: L ? L.phase : 0, beat: L ? L.beat : 0, bar: L ? L.bar : 0, barBeat: L ? L.barBeat : 0, energy: E, I: L ? L.I : 0, kick: S.kick, kickBar: L ? L.kickBar : 0, mid: S.mid, brk: L ? L.brk : false, dropBeats: L ? L.sinceDrop / L.beatSec : 1e9, toDropBeats: L ? L.toDrop / L.beatSec : 1e9, returnBeats: L ? L.sinceReturn / L.beatSec : 1e9 };
+  for (const a of crew.values()) {
+    if (crew.size < 2) { a.duty = "solo"; a.update(dtReal, room, { cue, playing: { a: A.playing, b: B.playing } }); continue; }
+    // back to back: each DJ plays their own deck and cues their own track; the one whose deck the room hears is mixing
+    const mine = a.home === "a" ? A : B, theirs = mine === A ? B : A;
+    const busy = Object.values(a.arms).some((x) => x.task && x.task.kind !== "five");
+    a.duty = busy || (mine.playing && mine.audible() > 0.3 && !(theirs.playing && theirs.audible() > mine.audible())) || (mine.playing && mine.audible() < 0.2 && theirs.playing) ? "on" : "off";
+    const myCue = a.home === "a" ? (cue === 1 ? 1 : 0) : (cue === -1 ? -1 : 0);
+    a.update(dtReal, room, { cue: myCue, playing: { a: a.home === "a" && A.playing, b: a.home === "b" && B.playing } });
+  }
+  crowd.update(dtReal, { dj: [...crew.values()].map((a) => a.st.gesture).find(Boolean) ?? null, cheer: now < cheerUntil, playing: !!L, phase: L ? L.phase : 0, beat: L ? L.beat : 0, bar: L ? L.bar : 0, barBeat: L ? L.barBeat : 0, I: L ? L.I * Math.min(1, E * 1.2) : 0, kickBar: L ? L.kickBar : 0, brk: L ? L.brk : false, dropBeats: L ? L.sinceDrop / L.beatSec : 1e9, toDropBeats: L ? L.toDrop / L.beatSec : 1e9 });
 
   // ---------- drop: a flash (club, at most 3 a second) or a swell (calm); trails while ECHO is held ----------
   renderer.toneMappingExposure = 1.05 + S.flash * 1.4 + S.calmDrop * 0.25;
@@ -294,10 +339,10 @@ function frame() {
 }
 
 raf = requestAnimationFrame(frame);
-return { decks, dj, crowd, S, held, renderer, camera, controls, booth, get club() { return club; },
+return { decks, get dj() { return dj; }, crew, crowd, S, held, renderer, camera, controls, booth, get club() { return club; },
   /** Someone in the room reacted: one of the crowd does it; your own, you do. */
   react(what, self) { if (self) { crowd.youDo.add(what); setTimeout(() => crowd.youDo.delete(what), 1600); } else crowd.react(what); },
   setClub(on) { club = !!on && !still; },
-  destroy() { stopped = true; cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); scene.traverse((o) => { o.geometry?.dispose?.(); const m = o.material; for (const x of Array.isArray(m) ? m : m ? [m] : []) { x.map?.dispose?.(); x.dispose?.(); } }); composer.dispose?.(); renderer.dispose(); },
+  destroy() { stopped = true; for (const a of crew.values()) a.dispose(); crew.clear(); cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); scene.traverse((o) => { o.geometry?.dispose?.(); const m = o.material; for (const x of Array.isArray(m) ? m : m ? [m] : []) { x.map?.dispose?.(); x.dispose?.(); } }); composer.dispose?.(); renderer.dispose(); },
 };
 }

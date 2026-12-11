@@ -7,10 +7,12 @@
 // groups and talk, laugh, sip a drink, wander between groups, and turn to the booth when the music calls them.
 import * as THREE from "three";
 import { rnd } from "./tex.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { BUILDS, torsoGeometry, makeHead, addHair, makeMitten, makeShoe } from "./body";
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const clamp = THREE.MathUtils.clamp, smooth = THREE.MathUtils.smoothstep;
-const Y = V(0, 1, 0);
+const Y = V(0, 1, 0), ZAX = V(0, 0, 1);
 const SKIN = [0x5a3a28, 0x7a4e34, 0x9a6444, 0xb07a58, 0xc8956e, 0xe0b48e, 0xf0cba8];
 const TOPS = [0x2d4a6b, 0x8a3a3a, 0x3d5a40, 0xd9cbb0, 0x1f1f24, 0x6b4a7a, 0xc4793c, 0x4a6a8a, 0x7a7466, 0xa8b4a0, 0x3a2f2a, 0xb44a5a];
 const BOTTOMS = [0x1c1d24, 0x2a3446, 0x3a3530, 0x4a4a52, 0x1a1a1a, 0x5a4a38];
@@ -40,43 +42,53 @@ function makePerson(scene, id, you, shadows) {
   const skin = mat(pick(SKIN), 0.7), top = mat(you ? 0x2a2f3a : pick(TOPS)), bottom = mat(pick(BOTTOMS)), shoe = mat(q() < 0.5 ? 0xe8e4dc : 0x18181a, 0.6);
   const hairCol = pick(HAIR), hair = mat(hairCol, 1), hatMat = mat(pick(HATS), 1);
   const g = new THREE.Group(); scene.add(g);
-  const legT = 0.265 * H, legS = 0.265 * H, hipH = 0.52 * H, torsoL = 0.3 * H, armU = 0.17 * H, armF = 0.16 * H;
+  const legT = 0.265 * H, legS = 0.265 * H, hipH = 0.52 * H, torsoL = 0.3 * H, armU = 0.17 * H, armF = 0.16 * H, sc = H / 1.7;
+  // the figure: a build, a top (tee, long sleeves, a hoodie, a jacket over a shirt) and a bottom (trousers, shorts, a skirt)
+  const B = BUILDS[pick(["slim", "slim", "broad", "curvy", "curvy", "solid"])];
+  const topKind = you ? "hoodie" : pick(["tee", "tee", "long", "hoodie", "jacket", "jacket"]);
+  const botKind = you ? "pants" : pick(["pants", "pants", "pants", "shorts", "skirt"]);
   const pelvis = new THREE.Group(); g.add(pelvis);
   const torso = new THREE.Group(); pelvis.add(torso);
-  const wide = 0.9 + q() * 0.25;
-  const body = cap(0.13 * wide, torsoL - 0.12, top); body.scale.set(1.05, 1, 0.72); body.position.y = torsoL / 2; torso.add(body);
-  const hipM = cap(0.12 * wide, 0.06, bottom); hipM.rotation.z = Math.PI / 2; hipM.scale.set(1, 1.05, 0.75); pelvis.add(hipM);
-  const neck = new THREE.Group(); neck.position.y = torsoL + 0.02; torso.add(neck);
-  const neckM = cap(0.035, 0.05, skin); neckM.position.y = 0.02; neck.add(neckM);
-  const head = new THREE.Group(); head.position.y = 0.1; neck.add(head);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.095, 24, 18), skin); skull.scale.set(0.93, 1.08, 1); head.add(skull);
-  // hair: short, a beanie, a cap (no logo), a bun, curls, long
-  const style = you ? "beanie" : pick(["short", "short", "beanie", "cap", "bun", "curls", "long", "long"]);
-  const half = (r, m) => new THREE.Mesh(new THREE.SphereGeometry(r, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), m);
-  if (style === "beanie") { const b = half(0.104, you ? mat(0xFF7A3D, 1) : hatMat); b.position.y = 0.02; b.rotation.x = -0.15; b.scale.set(0.97, 1.08, 1.03); head.add(b); }
-  else if (style === "cap") { const b = half(0.1, hatMat); b.position.y = 0.025; b.rotation.x = -0.1; head.add(b); const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.008, 20, 1, false, -Math.PI / 2, Math.PI), hatMat); brim.position.set(0, 0.035, 0.06); brim.scale.z = 1.1; head.add(brim); }
-  else {
-    const c = half(0.1, hair); c.position.y = 0.012; c.rotation.x = -0.25; c.scale.set(1, 1.05, 1.06); head.add(c);
-    if (style === "bun") { const b = new THREE.Mesh(new THREE.SphereGeometry(0.045, 14, 10), hair); b.position.set(0, 0.1, -0.06); head.add(b); }
-    if (style === "curls") for (let k = 0; k < 14; k++) { const b = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), hair); const a = q() * Math.PI * 2, e = q() * 0.9; b.position.set(Math.cos(a) * Math.cos(e) * 0.095, 0.03 + Math.sin(e) * 0.09, Math.sin(a) * Math.cos(e) * 0.095 - 0.01); head.add(b); }
-    if (style === "long") { const b = cap(0.085, 0.14, hair); b.position.set(0, -0.06, -0.045); b.scale.set(1.05, 1, 0.6); head.add(b); }
+  const wide = B.shoulder / 0.15;
+  const body = new THREE.Mesh(torsoGeometry(B, torsoL, sc), top); torso.add(body);
+  if (topKind === "jacket") {
+    const shirt = mat(pick([0xe9e6df, 0x1f1f24, 0x8a3a3a, 0xd9cbb0]));
+    const front = new THREE.Mesh(new RoundedBoxGeometry(0.075 * sc, torsoL * 0.62, 0.02, 2, 0.008), shirt); front.position.set(0, torsoL * 0.55, B.chest * B.depth * sc * 0.97); torso.add(front);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.06 * sc, 0.014, 8, 20), top); collar.position.y = torsoL * 0.97; collar.rotation.x = Math.PI / 2; torso.add(collar);
   }
-  const eyes = [-1, 1].map((s) => { const e = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 6), mat(0x140e0c, 0.3)); e.position.set(s * 0.032, 0.005, 0.088); e.scale.z = 0.5; head.add(e); return e; });
-  // limbs, laid out in world space
-  const thighs = [cap(0.062, legT - 0.08, bottom), cap(0.062, legT - 0.08, bottom)];
-  const shins = [cap(0.052, legS - 0.08, bottom), cap(0.052, legS - 0.08, bottom)];
-  const shoes = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 0.24), shoe); m.geometry.translate(0, 0.03, 0.04); return m; });
-  const uppers = [cap(0.042, armU - 0.06, top), cap(0.042, armU - 0.06, top)];
-  const fores = [cap(0.036, armF - 0.05, top), cap(0.036, armF - 0.05, top)];
-  const hands = [0, 1].map(() => new THREE.Mesh(new THREE.SphereGeometry(0.038, 12, 10), skin));
+  if (topKind === "hoodie") {
+    const hood = new THREE.Mesh(new THREE.TorusGeometry(0.075 * sc, 0.035 * sc, 10, 22), top); hood.position.set(0, torsoL * 0.95, -0.06 * sc); hood.rotation.x = 1.15; hood.scale.set(1.15, 1, 0.8); torso.add(hood);
+    for (const sx of [-1, 1]) { const st = new THREE.Mesh(new THREE.CylinderGeometry(0.0035, 0.0035, 0.1, 6), mat(0xefe9e4)); st.position.set(sx * 0.03, torsoL * 0.84, B.chest * B.depth * sc * 0.98); torso.add(st); }
+  }
+  const hipM = new THREE.Mesh(new THREE.CapsuleGeometry(B.hip * sc * 0.92, 0.04, 4, 12), bottom); hipM.rotation.z = Math.PI / 2; hipM.scale.set(1, 1, B.depth); hipM.position.y = -0.02; pelvis.add(hipM);
+  if (botKind === "skirt") { const sk = new THREE.Mesh(new THREE.CylinderGeometry(B.hip * sc * 1.02, B.hip * sc * 1.55, legT * 0.85, 22, 1, true), bottom); sk.material.side = THREE.DoubleSide; sk.position.y = -legT * 0.4; sk.scale.z = 0.85; pelvis.add(sk); }
+  const neck = new THREE.Group(); neck.position.y = torsoL + 0.01; torso.add(neck);
+  const neckM = cap(0.034 * sc, 0.05, skin); neckM.position.y = 0.02; neck.add(neckM);
+  const hairCol2 = hairCol;
+  const parts = makeHead(skin, { hairColor: hairCol2, r: 0.098 * sc, beard: !you && q() < 0.16 });
+  const head = parts.head; head.position.y = 0.11 * sc; neck.add(head);
+  const style = you ? "beanie" : pick(["short", "short", "buzz", "curly", "afro", "bun", "ponytail", "long", "braids", "bald", "beanie", "cap"]);
+  addHair(head, style, hair, you ? mat(0xFF7A3D, 1) : hatMat, 0.098 * sc);
+  const eyes = parts.eyes;
+  // limbs, laid out in world space; a tee shows the forearms, shorts and a skirt the shins
+  const legMat = botKind === "skirt" ? skin : bottom, shinMat = botKind === "pants" ? bottom : skin;
+  const thighs = [cap(0.064 * (B.hip / 0.13), legT - 0.08, legMat), cap(0.064 * (B.hip / 0.13), legT - 0.08, legMat)];
+  const shins = [cap(0.05, legS - 0.08, shinMat), cap(0.05, legS - 0.08, shinMat)];
+  const sole = mat(0xf0ece4, 0.6);
+  const shoes = [0, 1].map(() => makeShoe(shoe, sole, sc));
+  const armR = 0.046 * wide;
+  const uppers = [cap(armR, armU - 0.06, top), cap(armR, armU - 0.06, top)];
+  const fores = [cap(armR * 0.86, armF - 0.05, topKind === "tee" ? skin : top), cap(armR * 0.86, armF - 0.05, topKind === "tee" ? skin : top)];
+  const mitts = [-1, 1].map((s) => makeMitten(skin, s, sc));
+  const hands = mitts.map((m) => m.hand);
   const loose = [...thighs, ...shins, ...shoes, ...uppers, ...fores, ...hands];
   for (const o of loose) scene.add(o);
   g.traverse((o) => { if (o.isMesh) { o.castShadow = shadows; o.receiveShadow = true; } });
   for (const o of loose) { o.castShadow = shadows; o.receiveShadow = true; }
-  const shoulders = [-1, 1].map((s) => { const o = new THREE.Object3D(); o.position.set(s * 0.15 * wide, torsoL - 0.06, 0); torso.add(o); return o; });
-  const hips = [-1, 1].map((s) => { const o = new THREE.Object3D(); o.position.set(s * 0.085 * wide, -0.02, 0); pelvis.add(o); return o; });
+  const shoulders = [-1, 1].map((s) => { const o = new THREE.Object3D(); o.position.set(s * B.shoulder * sc * 0.92, torsoL * 0.88, 0); torso.add(o); return o; });
+  const hips = [-1, 1].map((s) => { const o = new THREE.Object3D(); o.position.set(s * B.hip * sc * 0.62, -0.03, 0); pelvis.add(o); return o; });
   const P = {
-    id, you, g, pelvis, torso, neck, head, eyes, thighs, shins, shoes, uppers, fores, hands, shoulders, hips, loose, H, hipH, legT, legS, armU, armF,
+    id, you, g, pelvis, torso, neck, head, eyes, parts, mitts, thighs, shins, shoes, uppers, fores, hands, shoulders, hips, loose, H, hipH, legT, legS, armU, armF,
     // temperament
     groove: you ? 0.9 : 0.35 + q() * 0.85, lag: (q() - 0.4) * 0.08, style: pick(["bounce", "bounce", "nod", "sway"]), hype: q(), shy: q() < 0.2,
     hand: V(), up: 0, kickOn: 0, aDip: 0, deepW: 0, aNod: 0, aSway: 0.02, planKey: "", handsT: [V(), V()], handsW: [V(), V()], dip: 0, nod: 0, hop: 0, look: 0, plan: null, planBar: -1, seed: q() * 1000, blinkAt: q() * 4, ready: false,
@@ -270,7 +282,12 @@ export function makeCrowd(scene, { phone }) {
       p.neck.rotation.set(-0.05 + p.nod * 2.2 - up - laughBack, glanceYaw * (social ? 1 : 0) + talkTilt * 0.5, sway * 0.5 + talkTilt);
       const blink = t > p.blinkAt && t < p.blinkAt + 0.12; if (t > p.blinkAt + 0.12) p.blinkAt = t + 2 + Math.random() * 5;
       const shut = (deep && p.hype > 0.5 && !social) || (hit && p.hype > 0.6) || plan === "laugh";
-      for (const e of p.eyes) e.scale.y = blink || shut ? 0.12 : 1;
+      p.parts.setEyes(blink || shut ? 0.1 : plan === "laugh" ? 0.45 : 1);
+      // the face: talking, laughing, a shout on the drop, a smile that grows with the music
+      const mo = plan === "talk" ? 0.12 + 0.4 * Math.abs(Math.sin(t * 11 + p.seed)) * (0.4 + 0.6 * Math.abs(Math.sin(t * 3.3 + p.seed)))
+        : plan === "laugh" ? 0.55 + 0.15 * Math.sin(t * 20) : hit && p.hype > 0.45 && (plan === "both" || plan === "jump") ? 0.75 : 0;
+      p.parts.setMouth(mo, plan === "laugh" ? 1 : 0.35 + 0.5 * G);
+      p.parts.setBrows(hit ? 1 : plan === "laugh" ? 0.6 : zone === "pre" ? 0.5 : plan === "talk" ? 0.3 + 0.3 * Math.sin(t * 2.3 + p.seed) : plan === "listen" ? 0.2 : 0);
       p.g.updateMatrixWorld(true);
 
       // ---- legs: feet planted (off the floor on a jump), stepping when walking ----
@@ -318,9 +335,17 @@ export function makeCrowd(scene, { phone }) {
         if (!p.ready) p.handsW[k].copy(targets[k]);
         p.handsW[k].lerp(targets[k], 1 - Math.exp(-dt * quick));
         const s = k ? 1 : -1;
-        const pole = V().subVectors(local(s * 0.6, sy - 0.3, -0.3), sh[k]);
+        // elbows bend back and a little out, as arms do (up high, they point out to the sides)
+        const up = p.handsW[k].y > sh[k].y;
+        const pole = V().subVectors(up ? local(s * 0.7, sy - 0.1, -0.1) : local(s * 0.22, sy - 0.35, -0.55), sh[k]);
         const { J, T } = ik(sh[k], p.handsW[k], p.armU, p.armF, pole);
-        place(p.uppers[k], sh[k], J); place(p.fores[k], J, T); p.hands[k].position.copy(T);
+        place(p.uppers[k], sh[k], J); place(p.fores[k], J, T);
+        // the hand carries on along the forearm from the wrist; fingers curl to the gesture
+        const dir = V().subVectors(T, J).normalize();
+        p.hands[k].quaternion.setFromUnitVectors(ZAX, dir);
+        if (dir.y > 0.5) p.hands[k].rotateZ(k ? -Math.PI / 2 : Math.PI / 2); // arms up: palms to the front
+        p.hands[k].position.copy(T).addScaledVector(dir, -0.035);
+        p.mitts[k].curl(plan === "pump" ? 1.2 : plan === "both" || plan === "clap" ? 0.05 : p.drink && k === 1 ? 0.85 : plan === "talk" && k === 0 ? 0.15 : 0.4);
       }
       if (p.cup) { p.cup.position.copy(p.hands[1].position).add(V(0, 0.045, 0)); p.cup.rotation.set(plan === "sip" && t < p.sipUntil - 0.3 ? -0.9 : 0, p.yaw, 0, "YXZ"); }
       p.ready = true;

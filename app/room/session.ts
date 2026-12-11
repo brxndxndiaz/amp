@@ -204,7 +204,9 @@ export class RoomSession {
   private applied: Record<Ch, DeckSnap | null> = { a: null, b: null };
   private mixLatest: MixSnap | null = null;
   private mixSigned: Signed | null = null;
-  private mixQueue: MixSnap[] = [];
+  private mixQueue: (MixSnap & { by?: string })[] = [];
+  /** Listeners: which DJ the mixer state heard now came from (the lounge puts that DJ's hand on it). */
+  mixBy = "";
   private mixMine = 0;
   private controlling: Record<Ch, boolean> = { a: false, b: false };
   private dirty: Record<Ch, boolean> = { a: false, b: false };
@@ -553,7 +555,7 @@ export class RoomSession {
       }
       if (!self) {
         const mix = await open<MixSnap>(this.verify, p.mix);
-        if (mix) this.offerMix(mix, p.mix!);
+        if (mix) this.offerMix(mix, p.mix!, peer.clientId);
       }
     }
     this.peers = djs;
@@ -584,11 +586,11 @@ export class RoomSession {
     void this.apply(ch, snap, serverNow());
   }
 
-  private offerMix(mix: MixSnap, signed: Signed): void {
+  private offerMix(mix: MixSnap, signed: Signed, by = ""): void {
     if (this.mixLatest && mix.at <= this.mixLatest.at) return;
     if (this.role === "listen") {
       this.mixLatest = mix;
-      this.mixQueue.push(mix);
+      this.mixQueue.push({ ...mix, by });
       if (this.mixQueue.length > 200) this.mixQueue.splice(0, this.mixQueue.length - 200);
       return;
     }
@@ -662,9 +664,9 @@ export class RoomSession {
         if (due) this.applied[ch] = due;
         if (this.applied[ch]) void this.apply(ch, this.applied[ch]!, t);
       }
-      let mix: MixSnap | null = null;
+      let mix: (MixSnap & { by?: string }) | null = null;
       while (this.mixQueue.length && this.mixQueue[0].at <= t) mix = this.mixQueue.shift()!;
-      if (mix) this.applyMix(mix, t);
+      if (mix) { this.mixBy = (mix as { by?: string }).by ?? this.mixBy; this.applyMix(mix, t); }
       return;
     }
     for (const ch of ["a", "b"] as Ch[]) {
@@ -684,9 +686,9 @@ export class RoomSession {
       if (due) { this.applied[ch] = due; void this.apply(ch, due, t); }
     }
     if (this.mixQueue.length && this.mixQueue[0].at <= t) {
-      let mix: MixSnap | null = null;
+      let mix: (MixSnap & { by?: string }) | null = null;
       while (this.mixQueue.length && this.mixQueue[0].at <= t) mix = this.mixQueue.shift()!;
-      if (mix) this.applyMix(mix, t);
+      if (mix) { this.mixBy = (mix as { by?: string }).by ?? this.mixBy; this.applyMix(mix, t); }
     }
   }
 

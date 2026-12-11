@@ -9,6 +9,7 @@
 // A real action always wins over a gesture.
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { torsoGeometry, makeHead } from "./body";
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...o });
@@ -70,21 +71,21 @@ function makeHand(s, skin) {
   };
 }
 
-export function makeDJ(scene, booth, look = {}) {
+/** `opts.x`: where along the booth this DJ stands (0 alone; either side of the mixer back to back). */
+export function makeDJ(scene, booth, look = {}, opts = {}) {
   const L = { skin: 0xa8714f, hoodie: 0xcfc2aa, beanie: 0x2e2a36, cans: 0x16161a, top: "hoodie", head: "beanie", ...look };
   const skin = std(L.skin, { roughness: 0.7 }), hoodie = std(L.hoodie, { roughness: 1 }), cuffMat = std(new THREE.Color(L.hoodie).multiplyScalar(0.8), { roughness: 1 });
-  const root = new THREE.Group(); root.position.set(0, 0, -1.43); scene.add(root);
+  const root = new THREE.Group(); root.position.set(opts.x ?? 0, 0, -1.43); scene.add(root);
   const hips = new THREE.Group(); hips.position.y = 0.98; root.add(hips);
   const torso = new THREE.Group(); hips.add(torso);
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.155, 0.26, 8, 24), hoodie); body.scale.set(1.06, 0.95, 0.74); body.position.y = 0.24; torso.add(body);
+  const body = new THREE.Mesh(torsoGeometry({ shoulder: 0.168, chest: 0.16, waist: 0.145, hip: 0.142, depth: 0.74 }, 0.5), hoodie); body.position.y = -0.03; torso.add(body);
   const pocket = new THREE.Mesh(new RoundedBoxGeometry(0.2, 0.1, 0.03, 2, 0.012), cuffMat); pocket.position.set(0, 0.12, 0.105); torso.add(pocket);
   const hood = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.04, 10, 24), hoodie); hood.position.set(0, 0.47, -0.05); hood.rotation.x = 1.15; hood.scale.set(1.15, 1, 0.8); torso.add(hood);
   const strings = [-1, 1].map((s) => { const str = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.12, 6), std(0xefe9e4)); str.geometry.translate(0, -0.06, 0); str.position.set(s * 0.035, 0.44, 0.112); torso.add(str); return str; });
   const neck = new THREE.Group(); neck.position.set(0, 0.48, 0.0); torso.add(neck);
   const neckM = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.09, 14), skin); neckM.position.y = 0.03; neck.add(neckM);
-  const head = new THREE.Group(); head.position.y = 0.12; neck.add(head);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.105, 32, 24), skin); skull.scale.set(0.95, 1.08, 1); head.add(skull);
-  for (const s of [-1, 1]) { const ear = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), skin); ear.position.set(s * 0.1, 0.0, -0.005); ear.scale.set(0.5, 1, 0.8); head.add(ear); }
+  const face = makeHead(skin, { r: 0.105, hairColor: 0x16110e });
+  const head = face.head; head.position.y = 0.12; neck.add(head);
   const hatMat = std(L.beanie, { roughness: 1 });
   const beanie = new THREE.Mesh(new THREE.SphereGeometry(0.113, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), hatMat); beanie.position.y = 0.03; beanie.rotation.x = -0.18; beanie.scale.set(0.97, 1.05, 1.02); head.add(beanie);
   const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.106, 0.02, 10, 40), hatMat); cuff.position.set(0, 0.04, -0.008); cuff.rotation.x = Math.PI / 2 - 0.18; cuff.scale.set(0.97, 1.02, 1); head.add(cuff);
@@ -94,11 +95,6 @@ export function makeDJ(scene, booth, look = {}) {
   const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.008, 24, 1, false, -Math.PI / 2, Math.PI), hatMat); brim.position.set(0, 0.032, 0.095); brim.scale.set(1.15, 1, 1.05); brim.rotation.x = 0.18; cap.add(brim);
   const hairMat = std(0x16110e, { roughness: 1 });
   const hair = new THREE.Mesh(new THREE.SphereGeometry(0.108, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2.3), hairMat); hair.position.y = 0.012; hair.rotation.x = -0.25; hair.scale.set(0.98, 1.06, 1.03); head.add(hair);
-  const eyeMat = std(0x1a1210, { roughness: 0.3 }), eyes = [];
-  for (const s of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.011, 12, 10), eyeMat); e.position.set(s * 0.037, 0.005, 0.098); e.scale.z = 0.5; head.add(e); eyes.push(e); }
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.016, 12, 10), skin); nose.position.set(0, -0.022, 0.104); nose.scale.set(0.9, 1, 0.8); head.add(nose);
-  const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0035, 6, 16, Math.PI), std(0x5a2e26)); mouth.position.set(0, -0.052, 0.094); mouth.rotation.z = Math.PI; head.add(mouth);
-  const open = new THREE.Mesh(new THREE.SphereGeometry(0.014, 12, 10), std(0x3a1a16)); open.position.set(0, -0.055, 0.094); open.scale.set(1, 0.1, 0.4); head.add(open);
 
   // headphones: on the head; one cup pressed to the ear to cue
   const cans = new THREE.Group(); scene.add(cans);
@@ -135,6 +131,8 @@ export function makeDJ(scene, booth, look = {}) {
 
   const st = { I: 0, ret: 0, kickOn: 0, deepW: 0, aDip: 0, aNod: 0, aRoll: 0.012, gesture: null, lean: 0.2, nod: 0, dip: 0, hop: 0, cue: 0, cueSide: 0, blinkAt: 2, glance: 0, twist: 0, t: 0, eyes: 1, mouth: 0, back: 0 };
   const anchorPos = (name) => booth.anchors[name].getWorldPosition(V());
+  /** Hands at rest: on the controller in front of this DJ's own shoulders (wherever along the booth they stand). */
+  const restFor = (arm, side) => { const r = anchorPos(side === "a" ? "restA" : "restB"); r.x = arm.shoulder.getWorldPosition(V()).x + arm.s * 0.1; return r; };
 
   // ---------- tasks ----------
   const now = () => performance.now() / 1000;
@@ -151,6 +149,17 @@ export function makeDJ(scene, booth, look = {}) {
       const cur = Object.values(arms).find((a) => a.task && a.task.key === key);
       if (cur) { cur.task.end = now() + (opts.linger ?? 0.8); return; }
       give(side ? arms[side] : sideFor("b"), { anchor, kind: "ride", key, end: now() + (opts.linger ?? 0.8), knob: opts.knob });
+    },
+    /** A hand up to meet the other DJ's at `point` (a high five, back to back, when a mix lands). */
+    five(side, point, ms = 650) { give(arms[side], { point: point.clone(), kind: "five", end: now() + ms / 1000 }); },
+    /** "solo": alone at the booth; "on": mixing; "off": the other DJ is mixing. `partnerX`: where the other DJ stands. */
+    duty: "solo", partnerX: 0,
+    get x() { return root.position.x; },
+    /** Take this DJ out of the room (they left the booth). */
+    dispose() {
+      const all = [root, cans, ...Object.values(arms).flatMap((a) => [a.up, a.fore, a.cuff, a.H.hand])];
+      for (const o of all) { scene.remove(o); o.traverse((x) => { x.geometry?.dispose?.(); }); }
+      for (const m of [skin, hoodie, cuffMat, hatMat, hairMat, canMat, padMat]) m.dispose();
     },
     arms, st, setLook, get look() { return { ...L }; },
   };
@@ -197,23 +206,27 @@ export function makeDJ(scene, booth, look = {}) {
     const t = st.t, ph = m.phase || 0, beatN = m.beat || 0, bar = m.bar || 0;
     // How much the DJ moves follows how much the track is doing right now: intensity per bar (loudness against the
     // track's loud parts, how present the kick is, punch), eased, times how much of it is in the room.
-    st.I += (((m.playing ? m.I * m.energy : 0)) - st.I) * Math.min(1, dt * 2);
+    // on a drop nobody eases in: the first two beats snap to what the drop is
+    const snap = m.playing && m.dropBeats < 2 ? 20 : 1;
+    st.I += (((m.playing ? m.I * m.energy : 0)) - st.I) * Math.min(1, dt * 2 * snap);
     const G = st.I;
     // how present the kick is, eased over a beat or so, so a bar without one fades the bounce out instead of cutting it
-    st.kickOn += ((m.playing ? clamp((m.kickBar - 0.15) / 0.5, 0, 1) : 0) - st.kickOn) * Math.min(1, dt * 1.5);
+    st.kickOn += ((m.playing ? clamp((m.kickBar - 0.15) / 0.5, 0, 1) : 0) - st.kickOn) * Math.min(1, dt * 1.5 * snap);
     const kickOn = st.kickOn;
     const dropB = m.playing ? m.dropBeats : 1e9, toDrop = m.playing ? m.toDropBeats : 1e9;
     const hit = dropB < 4;                                   // the first bar of a drop
     const build = toDrop < 32 && G < 0.55;                   // the last 8 bars before a drop, when it's quiet
     const deep = (m.playing && m.brk) || build;              // breakdown or build: sway, eyes shut
-    st.deepW += ((deep ? 1 : 0) - st.deepW) * Math.min(1, dt * 1.2);
+    st.deepW += ((deep ? 1 : 0) - st.deepW) * Math.min(1, dt * 1.2 * snap);
     st.ret += ((m.playing && m.returnBeats < 1 ? 0.02 : 0) - st.ret) * Math.min(1, dt * 8);
     const curve = (p) => Math.pow(0.5 + 0.5 * Math.cos(2 * Math.PI * p), 1.6);
     const barPh = ((m.barBeat || 0) + ph) / 4;
     // The body moves on smooth curves locked to the beat (never on the raw transients, which made it flinch);
     // only how big the moves are follows the music, and that changes slowly.
-    st.aDip += ((m.playing ? (0.006 + 0.026 * Math.pow(G, 1.3)) * kickOn : 0) - st.aDip) * Math.min(1, dt * 2);
-    st.aNod += ((m.playing ? (0.03 + 0.1 * G) * kickOn : 0) - st.aNod) * Math.min(1, dt * 2);
+    // off duty (the other DJ is mixing), the DJ dances more freely
+    const freeK = api.duty === "off" ? 1.8 : 1;
+    st.aDip += ((m.playing ? (0.006 + 0.026 * Math.pow(G, 1.3)) * kickOn * freeK : 0) - st.aDip) * Math.min(1, dt * 2 * snap);
+    st.aNod += ((m.playing ? (0.03 + 0.1 * G) * kickOn : 0) - st.aNod) * Math.min(1, dt * 2 * snap);
     const groove = 1 - st.deepW, idle = m.playing ? 0 : 1;
     st.dip = groove * st.aDip * curve(ph - 0.05) + st.deepW * 0.006 * curve((barPh * 2) % 1) + idle * 0.003 * (0.5 + 0.5 * Math.sin(t * 1.6));
     st.hop += ((hit && dropB < 0.6 ? 0.04 : 0) - st.hop) * Math.min(1, dt * 12);
@@ -224,6 +237,10 @@ export function makeDJ(scene, booth, look = {}) {
     const busy = Object.values(arms).filter((a) => a.task);
     const twistT = busy.length === 1 ? clamp(busy[0].goal.x * 0.5, -0.2, 0.2) : Math.sin((Math.PI * ((beatN % 4) + ph)) / 2) * 0.03 * G;
     st.twist += (twistT - st.twist) * Math.min(1, dt * 5);
+    // back to back: the DJ not mixing turns to the other now and then (watching the mix, a word, a nod), and back to the room
+    if (api.duty === "off") { if (t > (st.turnNext || 0)) { st.turnTo = Math.random() < 0.5 ? 1 : 0; st.turnNext = t + (st.turnTo ? 2.5 + Math.random() * 2 : 4 + Math.random() * 5); } } else st.turnTo = 0;
+    const towards = Math.sign(api.partnerX - root.position.x) || 0;
+    st.turn = (st.turn || 0) + ((st.turnTo ? towards * 0.45 : 0) - (st.turn || 0)) * Math.min(1, dt * 3);
     let reachZ = -1.2; for (const a of Object.values(arms)) if (a.goal.y < 1.1) reachZ = Math.max(reachZ, a.goal.z);
     const buildP = build ? 1 - toDrop / 32 : 0;
     const leanT = 0.16 + 0.22 * clamp((reachZ + 1.1) / 0.25, 0, 1) - 0.06 * buildP;
@@ -231,20 +248,21 @@ export function makeDJ(scene, booth, look = {}) {
     // looking up: through a build towards the drop, and on the drop itself
     st.back += ((build ? 0.1 + 0.3 * buildP : m.playing && m.brk ? 0.12 : hit ? 0.2 : 0) - st.back) * Math.min(1, dt * 3);
     hips.position.y = 0.98 - st.dip + st.hop + st.ret;
-    hips.rotation.y = st.twist;
+    hips.rotation.y = st.twist + (st.turn || 0);
     torso.rotation.set(st.lean + st.dip * 1.5, st.twist * 0.6, roll);
     if (ctrl.cue) st.cueSide = ctrl.cue;
     st.cue += ((ctrl.cue ? 1 : 0) - st.cue) * Math.min(1, dt * 5);
     const lookX = busy.length ? clamp(busy[0].goal.x * 1.4, -0.4, 0.4) : 0;
     st.glance += (lookX - st.glance) * Math.min(1, dt * 6);
-    neck.rotation.set(0.32 + st.nod * 1.6 - st.lean * 0.6 - st.back, st.glance - st.twist * 0.5, -st.cueSide * st.cue * 0.22 - roll * 0.9);
+    neck.rotation.set(0.32 + st.nod * 1.6 - st.lean * 0.6 - st.back - (st.turn ? Math.abs(st.turn) * 0.5 : 0), st.glance - st.twist * 0.5 + (st.turn || 0) * 0.6, -st.cueSide * st.cue * 0.22 - roll * 0.9);
     // eyes shut in a breakdown or a build, and now and then when the track is at its fullest; mouth open on a drop
     const feel = deep || hit || (G > 0.85 && bar % 8 === 6);
     st.eyes += ((feel ? 0.12 : 1) - st.eyes) * Math.min(1, dt * 8);
     const blink = t > st.blinkAt && t < st.blinkAt + 0.12; if (t > st.blinkAt + 0.12) st.blinkAt = t + 2 + Math.random() * 4;
-    for (const e of eyes) e.scale.y = blink ? 0.12 : st.eyes;
+    face.setEyes(blink ? 0.1 : st.eyes);
+    face.setBrows(hit ? 1 : build ? 0.4 * buildP : 0);
     st.mouth += ((hit ? 1 : 0) - st.mouth) * Math.min(1, dt * 8);
-    open.scale.set(1, 0.1 + st.mouth * 0.9, 0.4); mouth.visible = st.mouth < 0.4;
+    face.setMouth(st.mouth * 0.85, 0.3 + 0.6 * G);
     strings.forEach((sg, i) => { sg.rotation.x = -st.lean * 0.9 + st.dip * 3; sg.rotation.z = -roll + (i ? 1 : -1) * 0.04; });
     root.updateMatrixWorld(true);
 
@@ -268,10 +286,11 @@ export function makeDJ(scene, booth, look = {}) {
       let goal, pose = "rest", palm = V(0, -1, 0), pole = V(s * 0.35, -1, -0.25), fwd = null, press = 0, speed = 9, gripT = 0, rollT = 0, yawT = 0, lift = 0, travelLift = true;
       if (tk) {
         speed = 16;
-        goal = anchorPos(tk.anchor);
+        goal = tk.point ? tk.point.clone() : anchorPos(tk.anchor);
         if (!tk.at && arm.tip.distanceTo(goal) < 0.02) tk.at = t;
         if (tk.kind === "tap") { pose = "point"; press = tk.at ? Math.sin(Math.min(1, (t - tk.at) / 0.22) * Math.PI) : 0; }
         if (tk.kind === "hold") { pose = "point"; press = tk.at ? 1 : 0; }
+        if (tk.kind === "five") { pose = "open"; palm = V(s, 0.2, 0).normalize(); fwd = V(0, 1, 0.15); pole = V(s, -0.4, 0); speed = 14; travelLift = false; }
         if (tk.kind === "ride") {
           pose = "pinch";
           fwd = V().subVectors(goal, shoulderW(arm)); fwd.y = 0; fwd.normalize(); fwd.y = -0.45; // fingertips down onto the cap
@@ -319,11 +338,11 @@ export function makeDJ(scene, booth, look = {}) {
         pose = "point"; palm = V(-s, 0, 0.7).normalize(); fwd = V(0, 1, 0.1); pole = V(s, -0.6, 0); speed = 8; travelLift = false;
       } else if (own || m.playing) {
         // on the jog (or by the mixer), fingers tapping the beat
-        goal = own ? anchorPos(side + ".jog") : anchorPos(side === "a" ? "restA" : "restB");
+        goal = own ? anchorPos(side + ".jog") : restFor(arm, side);
         pose = own ? "flat" : "rest";
         if (m.playing) goal.y += 0.01 * (1 - curve(ph - 0.05)) * G * kickOn;
       } else {
-        goal = anchorPos(side === "a" ? "restA" : "restB");
+        goal = restFor(arm, side);
       }
       arm.goal.copy(goal);
       goal = goal.clone(); goal.y -= press * 0.008; goal.y += lift;

@@ -89,11 +89,10 @@
       decks: adapters,
       xfader: () => amp.mixer?.xfader ?? 0,
       listeners: () => amp.session?.listeners ?? 0,
-      look: () => {
-        // the DJ whose deck the room hears most
-        const ch = CHANNELS.slice().sort((x, y) => adapters[CHANNELS.indexOf(y)].audible() - adapters[CHANNELS.indexOf(x)].audible())[0];
-        return amp.session?.lookFor(ch) ?? {};
-      },
+      /** The DJs at the booth: one, or two back to back (each with their deck and their look). */
+      djs: () => (amp.session?.peers ?? []).map((p) => ({ id: p.clientId, home: p.home, look: p.look ?? {} })),
+      /** Which DJ the mixer state heard now came from. */
+      mixBy: () => amp.session?.mixBy ?? "",
       fx: () => {
         const on = new Set<string>();
         if (fx.beat.on) { on.add(FX_AS[fx.beat.type]); fx.links.forEach((u, k) => { if (fx.linked[k]) on.add(FX_AS[u.type]); }); }
