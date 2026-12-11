@@ -11,6 +11,7 @@
   "dependencies": {
     "@tapedb/tapedb": "0.6.15",
     "essentia.js": "0.1.3",
+    "meshoptimizer": "^1.3.0",
     "signalsmith-stretch": "^1.3.2",
     "three": "^0.187.0"
   },

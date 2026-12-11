@@ -10,6 +10,12 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { MeshoptSimplifier } from "meshoptimizer/simplifier";
+
+// Surfaces are simplified with meshoptimizer (WebAssembly): edge collapses that keep the shape within ~1 mm, with
+// open edges locked so nothing tears. Resolves when it is ready; bodies built before that are simply not simplified.
+let simplifierReady = false, simplifierSettled = false;
+export const figuresReady = MeshoptSimplifier.ready.then(() => { simplifierReady = true; }).catch(() => {}).finally(() => { simplifierSettled = true; });
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 export const mat = (color, roughness = 0.85, o = {}) => new THREE.MeshStandardMaterial({ color, roughness, vertexColors: true, ...o });
@@ -190,6 +196,7 @@ function* extract(fn, box, h) {
 const Q = [];
 let pumping = false;
 function pump() {
+  if (!simplifierSettled) { figuresReady.then(() => setTimeout(pump, 0)); return; } // start once the simplifier is ready
   const end = performance.now() + 7;
   while (Q.length && performance.now() < end) { const j = Q[0], r = j.it.next(); if (r.done) { Q.shift(); j.finish(r.value); } }
   if (Q.length) setTimeout(pump, 0); else pumping = false;
@@ -337,23 +344,37 @@ function* surface(F, fn, box, hh, cull, nfn = fn, snap = null) {
     const dn = fx * (nor[3 * a] + nor[3 * b] + nor[3 * c]) + fy * (nor[3 * a + 1] + nor[3 * b + 1] + nor[3 * c + 1]) + fz * (nor[3 * a + 2] + nor[3 * b + 2] + nor[3 * c + 2]);
     if (dn >= 0) out.push(a, b, c); else out.push(a, c, b);
   }
-  return { pos: new Float32Array(pos), nor, col, si, sw, idx: out };
+  const P32 = new Float32Array(pos);
+  let ix = new Uint32Array(out);
+  if (simplifierReady && ix.length > 300) {
+    const [simple] = MeshoptSimplifier.simplify(ix, P32, 3, Math.floor(ix.length * 0.2 / 3) * 3, 0.0011, ["LockBorder", "ErrorAbsolute"]);
+    ix = simple;
+  }
+  return { pos: P32, nor, col, si, sw, idx: ix };
 }
 const join = (parts) => { // indexed surfaces into one
   const n = parts.reduce((a, p) => a + p.pos.length / 3, 0), r = { pos: new Float32Array(n * 3), nor: new Float32Array(n * 3), col: new Float32Array(n * 3), si: new Uint16Array(n * 4), sw: new Float32Array(n * 4), idx: [] };
-  let o = 0; for (const p of parts) { r.pos.set(p.pos, o * 3); r.nor.set(p.nor, o * 3); r.col.set(p.col, o * 3); r.si.set(p.si, o * 4); r.sw.set(p.sw, o * 4); for (const i of p.idx) r.idx.push(i + o); o += p.pos.length / 3; }
+  let o = 0; for (const p of parts) { r.pos.set(p.pos, o * 3); r.nor.set(p.nor, o * 3); r.col.set(p.col, o * 3); r.si.set(p.si, o * 4); r.sw.set(p.sw, o * 4); for (let i = 0; i < p.idx.length; i++) r.idx.push(p.idx[i] + o); o += p.pos.length / 3; }
   return r;
 };
 /** Triangles of a surface, minus those with every corner hidden (`hidden(x, y, z)`), as a non-indexed geometry. */
 function* toGeometry(sf, hidden) {
   const n = sf.pos.length / 3, hide = new Uint8Array(n);
   if (hidden) for (let v = 0; v < n; v++) { if ((v & 511) === 511) yield; hide[v] = hidden(sf.pos[3 * v], sf.pos[3 * v + 1], sf.pos[3 * v + 2]) ? 1 : 0; }
-  const keep = []; for (let t = 0; t < sf.idx.length; t += 3) { const a = sf.idx[t], b = sf.idx[t + 1], c = sf.idx[t + 2]; if (!(hide[a] && hide[b] && hide[c])) keep.push(a, b, c); }
+  // keep the triangles with a visible corner, and only the vertices they use (indexed: each vertex skinned once)
+  const remap = new Int32Array(n).fill(-1), idx = []; let m = 0;
+  for (let t = 0; t < sf.idx.length; t += 3) {
+    const a = sf.idx[t], b = sf.idx[t + 1], c = sf.idx[t + 2];
+    if (hide[a] && hide[b] && hide[c]) continue;
+    for (const v of [a, b, c]) { if (remap[v] < 0) remap[v] = m++; idx.push(remap[v]); }
+  }
+  const pos = new Float32Array(m * 3), nor = new Float32Array(m * 3), col = new Float32Array(m * 3), si = new Uint16Array(m * 4), sw = new Float32Array(m * 4);
+  for (let v = 0; v < n; v++) { const j = remap[v]; if (j < 0) continue; for (let q = 0; q < 3; q++) { pos[3 * j + q] = sf.pos[3 * v + q]; nor[3 * j + q] = sf.nor[3 * v + q]; col[3 * j + q] = sf.col[3 * v + q]; } for (let q = 0; q < 4; q++) { si[4 * j + q] = sf.si[4 * v + q]; sw[4 * j + q] = sf.sw[4 * v + q]; } }
   const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(sf.pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(sf.nor, 3)); g.setAttribute("color", new THREE.BufferAttribute(sf.col, 3));
-  g.setAttribute("skinIndex", new THREE.BufferAttribute(sf.si, 4)); g.setAttribute("skinWeight", new THREE.BufferAttribute(sf.sw, 4));
-  g.setIndex(keep);
-  return g.toNonIndexed();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(nor, 3)); g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  g.setAttribute("skinIndex", new THREE.BufferAttribute(si, 4)); g.setAttribute("skinWeight", new THREE.BufferAttribute(sw, 4));
+  g.setIndex(idx);
+  return g;
 }
 
 const PIECES = new Map();
@@ -405,7 +426,8 @@ export function makeFigure(o) {
   const H = o.height ?? 1.7, k = H / 1.7, buildName = o.build ?? "slim", B = BUILDS[buildName];
   const topKind = o.topKind ?? "tee", botKind = o.botKind ?? "pants", hands = o.hands !== false;
   const at = joints(k, B), bones = {};
-  const list = BONES.map((n) => { const b = new THREE.Bone(); b.name = n; bones[n] = b; return b; });
+  // bones are never drawn: hidden, the renderer skips them when it walks the scene (their matrices still update)
+  const list = BONES.map((n) => { const b = new THREE.Bone(); b.name = n; b.visible = false; bones[n] = b; return b; });
   const parentOf = { hips: null, spine: "hips", chest: "spine", neck: "chest", head: "neck", eyeL: "head", eyeR: "head", browL: "head", browR: "head", mouth: "head" };
   for (const S of ["L", "R"]) Object.assign(parentOf, { ["sh" + S]: "chest", ["up" + S]: "sh" + S, ["fo" + S]: "up" + S, ["ha" + S]: "fo" + S, ["fi" + S]: "ha" + S, ["thu" + S]: "ha" + S, ["th" + S]: "hips", ["shin" + S]: "th" + S, ["ft" + S]: "shin" + S });
   for (const n of BONES) { const p = parentOf[n]; bones[n].position.copy(p ? at[n].clone().sub(at[p]) : at[n]); if (p) bones[p].add(bones[n]); }
@@ -418,10 +440,11 @@ export function makeFigure(o) {
     shoe: mat(o.shoe ?? 0x1a1a1e, 0.6), sole: mat(0xcfc8bd, 0.7), cord: mat(0xefe9e4, 0.6), lapel: cloth(new THREE.Color(o.top).multiplyScalar(0.62).getHex()),
   };
   const G = Object.fromEntries(Object.keys(M).map((m) => [m, []]));
-  const withColor = (g) => { if (!g.attributes.color) g.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(1), 3)); return g; };
+  const indexed = (g) => { if (!g.index) g.setIndex([...Array(g.attributes.position.count).keys()]); return g; };
+  const withColor = (g) => { indexed(g); if (!g.attributes.color) g.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(1), 3)); return g; };
   /** A rigid part on one bone: geometry built around the origin, placed at world (rest) position `p` with rotation and scale. */
   const part = (geom, bone, m, p, rot = [0, 0, 0], scale = [1, 1, 1]) => {
-    const g = geom.index ? geom.toNonIndexed() : geom.clone();
+    const g = geom.clone();
     if (g.attributes.uv) g.deleteAttribute("uv");
     g.applyMatrix4(new THREE.Matrix4().compose(p, new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot)), V(...scale)));
     const n = g.attributes.position.count;
@@ -438,7 +461,7 @@ export function makeFigure(o) {
     // out from the limb's axis to the first point where the garment ends (not into a neighbouring body part)
     const march = (o, dir) => { let r2 = 0.015; while (r2 < 0.14 && F.topSolid(o.x + dir.x * r2, o.y + dir.y * r2, o.z + dir.z * r2) < 0) r2 += 0.0012; return o.clone().addScaledVector(dir, r2 - 0.0006); };
     const ring = (pts, rad, only) => {
-      const g2 = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 64, rad, 7, true).toNonIndexed(); g2.deleteAttribute("uv");
+      const g2 = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 64, rad, 7, true); g2.deleteAttribute("uv");
       const ps = g2.attributes.position, n = ps.count, si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
       for (let i = 0; i < n; i++) F.weightsAt(ps.getX(i), ps.getY(i), ps.getZ(i), only).forEach(([b, w2], j) => { si[4 * i + j] = b; sw[4 * i + j] = w2; });
       g2.setAttribute("skinIndex", new THREE.BufferAttribute(si, 4)); g2.setAttribute("skinWeight", new THREE.BufferAttribute(sw, 4));
