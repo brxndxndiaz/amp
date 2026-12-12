@@ -693,6 +693,10 @@ main[data-role=listen] .lounge{display:block;position:relative;height:clamp(300p
 main[data-role=listen]:not([data-lounge="1"]) .lounge:has([data-lounge=off]){display:none}
 .loungecanvas{display:block;width:100%;height:100%;touch-action:none}
 .loungelights{position:absolute;right:10px;bottom:10px;display:flex;gap:6px}
+.loungefloat{position:absolute;bottom:52px;font-size:28px;line-height:1;pointer-events:none;animation:loungefloat 1.8s cubic-bezier(.2,.7,.3,1) forwards;filter:drop-shadow(0 2px 6px rgba(0,0,0,.5))}
+.loungefloat.self{font-size:34px}
+@keyframes loungefloat{0%{transform:translateY(0) scale(.6);opacity:0}15%{transform:translateY(-24px) scale(1);opacity:1}100%{transform:translateY(-180px) scale(1);opacity:0}}
+@media (prefers-reduced-motion:reduce){.loungefloat{animation:loungefade 1.8s linear forwards}@keyframes loungefade{0%,70%{opacity:1}100%{opacity:0}}}
 .loungelights .chip{background:rgba(10,10,12,.6);backdrop-filter:blur(8px)}
 .loungelights .chip.on{background:#EDEDEA;color:#111}
 .loungeload{position:absolute;left:14px;bottom:12px}

@@ -19,6 +19,9 @@
   let club = $state(loadClub());
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let lounge: any = null;
+  /** Reactions floating over the room (phones, where there is no audience to show them). */
+  let floats = $state<{ id: number; e: string; x: number; self: boolean }[]>([]);
+  let floatN = 0;
 
   function loadClub(): boolean {
     try { return localStorage.getItem("amp.lounge.club") === "1"; } catch { return false; }
@@ -102,7 +105,14 @@
       },
     };
 
-    const offReact = room.onReaction((e, self) => lounge?.react(MOVES[e] ?? "hands", self));
+    const offReact = room.onReaction((e, self) => {
+      if (!lounge) return;
+      if (lounge.audience) { lounge.react(MOVES[e] ?? "hands", self); return; }
+      // no audience on phones: the reaction floats up over the room for a moment
+      const id = ++floatN;
+      floats = [...floats.slice(-5), { id, e, x: 12 + Math.random() * 70, self }];
+      setTimeout(() => { floats = floats.filter((f) => f.id !== id); }, 1800);
+    });
 
     void (async () => {
       if (!webgl() || !canvas) { shown = "off"; return; }
@@ -128,6 +138,7 @@
 <section class="lounge" data-lounge={shown} aria-label="the room: the DJ at the booth and the crowd, following the mix">
   <canvas bind:this={canvas} class="loungecanvas"></canvas>
   {#if shown === "on"}
+    {#each floats as f (f.id)}<span class="loungefloat" class:self={f.self} style:left="{f.x}%" aria-hidden="true">{f.e}</span>{/each}
     <div class="loungelights mono" role="group" aria-label="lights">
       <button type="button" class="chip mono" class:on={!club} aria-pressed={!club} data-lights="calm" onclick={() => setClub(false)}>calm lights</button>
       <button type="button" class="chip mono" class:on={club} aria-pressed={club} data-lights="club" title="flashes on drops, at most 3 a second" onclick={() => setClub(true)}>club lights</button>

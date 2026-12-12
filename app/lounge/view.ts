@@ -46,7 +46,7 @@ scene.fog = new THREE.FogExp2(0x0b070d, 0.05);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 30);
 camera.position.set(0.3, 1.95, 2.75);
 const controls = new OrbitControls(camera, canvas);
-controls.target.set(0, 1.42, -1.15);
+controls.target.set(0, phone ? 1.5 : 1.42, -1.15); // phones frame the DJs (no audience there), so a touch higher
 controls.enablePan = false; controls.enableDamping = true; controls.dampingFactor = 0.06;
 controls.minDistance = 1.6; controls.maxDistance = 4.6;
 controls.minAzimuthAngle = -0.75; controls.maxAzimuthAngle = 0.75;
@@ -103,8 +103,11 @@ syncCrew();
 const djFor = (ch) => { for (const a of crew.values()) if (a.home === ch) return a; return dj; };
 /** The DJ a mixer change came from, else the DJ of the deck it moved towards. */
 const djBy = (id, ch) => crew.get(id) ?? djFor(ch);
-const crowd = makeCrowd(scene, { phone });
-crowd.setCount(phone ? 5 : 7);
+// phones show the DJs and the booth only: no audience is built or drawn (a phone browser can't carry a full room, and
+// a listener there is watching the DJs). Reactions float up over the lounge instead (Lounge.svelte).
+const noCrowd = { people: [], you: null, youDo: new Set(), count: () => 0, setCount() {}, react() {}, update() {} };
+const crowd = phone ? noCrowd : makeCrowd(scene, { phone });
+crowd.setCount(7);
 
 // ---------- lights ----------
 // a soft warm fill from the back of the room, so the crowd isn't just silhouettes
@@ -158,8 +161,10 @@ function resize() {
   // frame the booth, from the desk front to the lamp sign, in the part of the screen the drawer doesn't cover
   const over = host.cover ? Math.min(h * 0.45, host.cover()) : 0;
   const free = h - over, freeAspect = w / free;
-  const across = freeAspect < 1 ? 34 : 50; // a tall screen shows the booth; a wide one, the room round it
-  const vFree = Math.max(31, 2 * Math.atan(Math.tan((across * Math.PI) / 360) / freeAspect) * 180 / Math.PI);
+  // a tall screen shows the booth; a wide one, the room round it; a phone, the DJs at the controller (two side by
+  // side still fit: about 1.7 m across at the booth)
+  const across = phone && freeAspect < 1 ? 24 : freeAspect < 1 ? 34 : 50;
+  const vFree = Math.max(phone ? 26 : 31, 2 * Math.atan(Math.tan((across * Math.PI) / 360) / freeAspect) * 180 / Math.PI);
   camera.fov = 2 * Math.atan(Math.tan((vFree * Math.PI) / 360) * (free + 2 * over) / free) * 180 / Math.PI;
   if (over) camera.setViewOffset(w, h + over, 0, over, w, h); else camera.clearViewOffset();
   camera.updateProjectionMatrix();
@@ -372,7 +377,7 @@ function frame() {
 }
 
 raf = requestAnimationFrame(frame);
-return { decks, get dj() { return dj; }, crew, crowd, S, held, renderer, camera, controls, booth, get club() { return club; },
+return { decks, scene, get dj() { return dj; }, crew, crowd, audience: !phone, S, held, renderer, camera, controls, booth, get club() { return club; },
   /** Someone in the room reacted: one of the crowd does it; your own, you do. */
   react(what, self) { if (self) { crowd.youDo.add(what); setTimeout(() => crowd.youDo.delete(what), 1600); } else crowd.react(what); },
   setClub(on) { club = !!on && !still; },
